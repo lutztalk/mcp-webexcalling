@@ -210,16 +210,21 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="get_call_queue_details",
-            description="Get detailed information about a specific call queue",
+            description="Get detailed information about a specific call queue "
+            "(the Webex API scopes queue details to a location)",
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "location_id": {
+                        "type": "string",
+                        "description": "The ID of the location the queue belongs to",
+                    },
                     "queue_id": {
                         "type": "string",
                         "description": "The ID of the call queue",
                     },
                 },
-                "required": ["queue_id"],
+                "required": ["location_id", "queue_id"],
             },
         ),
         Tool(
@@ -243,16 +248,21 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="get_auto_attendant_details",
-            description="Get detailed information about a specific auto attendant",
+            description="Get detailed information about a specific auto attendant "
+            "(the Webex API scopes auto attendant details to a location)",
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "location_id": {
+                        "type": "string",
+                        "description": "The ID of the location the auto attendant belongs to",
+                    },
                     "auto_attendant_id": {
                         "type": "string",
                         "description": "The ID of the auto attendant",
                     },
                 },
-                "required": ["auto_attendant_id"],
+                "required": ["location_id", "auto_attendant_id"],
             },
         ),
         Tool(
@@ -461,16 +471,17 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="get_phone_number_details",
-            description="Get details about a specific phone number",
+            description="Get details about a specific phone number (looked up "
+            "via the org numbers list; numbers have no per-ID endpoint)",
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "number_id": {
+                    "phone_number": {
                         "type": "string",
-                        "description": "The ID of the phone number",
+                        "description": "The phone number in E.164 format (e.g., +12125550100)",
                     },
                 },
-                "required": ["number_id"],
+                "required": ["phone_number"],
             },
         ),
         # User Extension Management Tools
@@ -487,10 +498,6 @@ async def list_tools() -> list[Tool]:
                     "extension": {
                         "type": "string",
                         "description": "Optional extension number to set",
-                    },
-                    "extension_dial": {
-                        "type": "string",
-                        "description": "Optional extension dial string",
                     },
                     "first_name": {
                         "type": "string",
@@ -526,27 +533,24 @@ async def list_tools() -> list[Tool]:
                         "type": "string",
                         "description": "The ID of the user",
                     },
-                    "phone_number_id": {
+                    "phone_number": {
                         "type": "string",
-                        "description": "The ID of the phone number to assign",
+                        "description": "The phone number to assign (E.164 format)",
                     },
                 },
-                "required": ["person_id", "phone_number_id"],
+                "required": ["person_id", "phone_number"],
             },
         ),
         Tool(
             name="update_user_calling_features",
-            description="Update user calling features (call park, forwarding, voicemail, etc.)",
+            description="Update user calling features (forwarding, voicemail, "
+            "recording, call waiting) via the per-feature settings endpoints",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "person_id": {
                         "type": "string",
                         "description": "The ID of the user",
-                    },
-                    "call_park_enabled": {
-                        "type": "boolean",
-                        "description": "Enable/disable call park",
                     },
                     "call_forwarding_enabled": {
                         "type": "boolean",
@@ -618,10 +622,6 @@ async def list_tools() -> list[Tool]:
                         "type": "string",
                         "description": "Optional location ID to filter analytics",
                     },
-                    "org_id": {
-                        "type": "string",
-                        "description": "Optional organization ID to filter analytics",
-                    },
                 },
                 "required": ["start_time", "end_time"],
             },
@@ -632,6 +632,10 @@ async def list_tools() -> list[Tool]:
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "location_id": {
+                        "type": "string",
+                        "description": "The ID of the location the queue belongs to",
+                    },
                     "queue_id": {
                         "type": "string",
                         "description": "The ID of the call queue",
@@ -645,19 +649,20 @@ async def list_tools() -> list[Tool]:
                         "description": "End time in ISO 8601 format (e.g., 2024-01-31T23:59:59Z)",
                     },
                 },
-                "required": ["queue_id", "start_time", "end_time"],
+                "required": ["location_id", "queue_id", "start_time", "end_time"],
             },
         ),
         # Additional Data Retrieval Tools
         Tool(
             name="list_trunk_groups",
-            description="List trunk groups in your organization",
+            description="List local gateway trunks (premises PSTN) in your organization",
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "location_id": {
+                    "location_name": {
                         "type": "string",
-                        "description": "Optional location ID to filter trunk groups",
+                        "description": "Optional location NAME to filter trunks "
+                        "(the trunks API filters by name, not ID)",
                     },
                     "max_results": {
                         "type": "integer",
@@ -703,16 +708,21 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="get_hunt_group_details",
-            description="Get details about a specific hunt group",
+            description="Get details about a specific hunt group "
+            "(the Webex API scopes hunt group details to a location)",
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "location_id": {
+                        "type": "string",
+                        "description": "The ID of the location the hunt group belongs to",
+                    },
                     "hunt_group_id": {
                         "type": "string",
                         "description": "The ID of the hunt group",
                     },
                 },
-                "required": ["hunt_group_id"],
+                "required": ["location_id", "hunt_group_id"],
             },
         ),
         Tool(
@@ -736,7 +746,8 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="get_location_features",
-            description="Get available features for a location",
+            description="Summarize calling features configured at a location "
+            "(queues, hunt groups, auto attendants, call park extensions)",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -751,7 +762,9 @@ async def list_tools() -> list[Tool]:
         # Enhanced Device Management Tools
         Tool(
             name="associate_device_to_user",
-            description="Associate a device to a user",
+            description="Re-home a device to a different user (deletes the "
+            "device and generates an activation code for the new owner; the "
+            "Webex API cannot reassign devices in place)",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -763,7 +776,8 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="unassociate_device",
-            description="Unassociate a device from a user",
+            description="Remove a device from Webex (DELETE; the only way the "
+            "API detaches a device from its owner)",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -774,26 +788,30 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="provision_device",
-            description="Provision a device for a user",
+            description="Provision a device for a user: with mac_address+model "
+            "the device is created by MAC; otherwise an activation code is "
+            "generated for manual onboarding",
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "device_id": {"type": "string", "description": "The device ID"},
                     "person_id": {"type": "string", "description": "The user ID"},
-                    "location_id": {"type": "string", "description": "The location ID"},
+                    "mac_address": {"type": "string", "description": "Optional 12-digit MAC address (with model, creates the device directly)"},
+                    "model": {"type": "string", "description": "Optional device model (required together with mac_address)"},
                 },
-                "required": ["device_id", "person_id", "location_id"],
+                "required": ["person_id"],
             },
         ),
         Tool(
             name="activate_device",
-            description="Activate a device",
+            description="Generate a device activation code for a user (the "
+            "Webex API has no per-device activate action; devices are "
+            "activated by entering a code)",
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "device_id": {"type": "string", "description": "The device ID"},
+                    "person_id": {"type": "string", "description": "The user ID the device will belong to"},
                 },
-                "required": ["device_id"],
+                "required": ["person_id"],
             },
         ),
         Tool(
@@ -809,19 +827,25 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="create_device_by_mac",
-            description="Create/provision a device by MAC address. Requires 12-digit MAC address and device model.",
+            description="Create/provision a device by MAC address. Requires a "
+            "12-digit MAC address, device model, and an owner (person_id, or "
+            "workspace_id instead).",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "mac_address": {"type": "string", "description": "12-digit MAC address (e.g., 'AABBCCDDEEFF' or 'AA:BB:CC:DD:EE:FF')"},
                     "model": {"type": "string", "description": "Device model (e.g., 'Cisco 9871')"},
+                    "person_id": {"type": "string", "description": "Owner user ID (exactly one of person_id/workspace_id)"},
+                    "workspace_id": {"type": "string", "description": "Owner workspace ID (exactly one of person_id/workspace_id)"},
                 },
-                "required": ["mac_address", "model"],
+                "required": ["mac_address", "model", "person_id"],
             },
         ),
         Tool(
             name="deactivate_device",
-            description="Deactivate a device",
+            description="Deactivate (remove) a device — DELETE /devices/{id}; "
+            "the Webex API has no deactivate action, re-onboard later with an "
+            "activation code",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -855,16 +879,19 @@ async def list_tools() -> list[Tool]:
         # Location CRUD Operations
         Tool(
             name="create_location",
-            description="Create a new location",
+            description="Create a new location (the Webex API requires name, "
+            "address, time zone and preferred language)",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Location name"},
-                    "address": {"type": "object", "description": "Address object"},
+                    "address": {"type": "object", "description": "Address object (address1, city, state, postalCode, country)"},
+                    "time_zone": {"type": "string", "description": "Time zone (e.g., America/New_York)"},
+                    "preferred_language": {"type": "string", "description": "Preferred language code (e.g., en_us)"},
+                    "announcement_language": {"type": "string", "description": "Optional announcement language code"},
                     "org_id": {"type": "string", "description": "Organization ID"},
-                    "emergency_location": {"type": "boolean", "description": "Emergency location flag"},
                 },
-                "required": ["name", "address"],
+                "required": ["name", "address", "time_zone", "preferred_language"],
             },
         ),
         Tool(
@@ -876,7 +903,8 @@ async def list_tools() -> list[Tool]:
                     "location_id": {"type": "string", "description": "Location ID"},
                     "name": {"type": "string", "description": "Location name"},
                     "address": {"type": "object", "description": "Address object"},
-                    "emergency_location": {"type": "boolean", "description": "Emergency location flag"},
+                    "time_zone": {"type": "string", "description": "Time zone (e.g., America/New_York)"},
+                    "preferred_language": {"type": "string", "description": "Preferred language code (e.g., en_us)"},
                 },
                 "required": ["location_id"],
             },
@@ -939,219 +967,259 @@ async def list_tools() -> list[Tool]:
         # Call Queue Management
         Tool(
             name="create_call_queue",
-            description="Create a new call queue",
+            description="Create a new call queue. The Webex API requires "
+            "callPolicies, queueSettings, agents, and at least one of "
+            "phone_number or extension.",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Queue name"},
                     "location_id": {"type": "string", "description": "Location ID"},
-                    "phone_number": {"type": "string", "description": "Phone number"},
-                    "call_policies": {"type": "object", "description": "Call policies"},
+                    "call_policies": {"type": "object", "description": "Call routing policies (policy, callBounce, ...)"},
+                    "queue_settings": {"type": "object", "description": "Queue overflow/size settings (queueSize, ...)"},
+                    "agents": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                        "description": "Agents as objects keyed by id, e.g. [{\"id\": \"<personId>\"}]",
+                    },
+                    "phone_number": {"type": "string", "description": "Phone number (this or extension is required by the API)"},
+                    "extension": {"type": "string", "description": "Extension (this or phone_number is required by the API)"},
                 },
-                "required": ["name", "location_id"],
+                "required": ["name", "location_id", "call_policies", "queue_settings", "agents"],
             },
         ),
         Tool(
             name="update_call_queue",
-            description="Update a call queue",
+            description="Update a call queue (location-scoped)",
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "location_id": {"type": "string", "description": "Location ID"},
                     "queue_id": {"type": "string", "description": "Queue ID"},
                     "name": {"type": "string", "description": "Queue name"},
                     "phone_number": {"type": "string", "description": "Phone number"},
-                    "call_policies": {"type": "object", "description": "Call policies"},
+                    "extension": {"type": "string", "description": "Extension"},
+                    "call_policies": {"type": "object", "description": "Call routing policies"},
+                    "queue_settings": {"type": "object", "description": "Queue overflow/size settings"},
                 },
-                "required": ["queue_id"],
+                "required": ["location_id", "queue_id"],
             },
         ),
         Tool(
             name="delete_call_queue",
-            description="Delete a call queue",
+            description="Delete a call queue (location-scoped)",
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "location_id": {"type": "string", "description": "Location ID"},
                     "queue_id": {"type": "string", "description": "Queue ID"},
                 },
-                "required": ["queue_id"],
+                "required": ["location_id", "queue_id"],
             },
         ),
         Tool(
             name="add_agent_to_queue",
-            description="Add an agent to a call queue",
+            description="Add an agent to a call queue (location-scoped)",
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "location_id": {"type": "string", "description": "Location ID"},
                     "queue_id": {"type": "string", "description": "Queue ID"},
                     "person_id": {"type": "string", "description": "User ID"},
-                    "skill_level": {"type": "integer", "description": "Skill level"},
                 },
-                "required": ["queue_id", "person_id"],
+                "required": ["location_id", "queue_id", "person_id"],
             },
         ),
         Tool(
             name="remove_agent_from_queue",
-            description="Remove an agent from a call queue",
+            description="Remove an agent from a call queue (location-scoped)",
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "location_id": {"type": "string", "description": "Location ID"},
                     "queue_id": {"type": "string", "description": "Queue ID"},
                     "person_id": {"type": "string", "description": "User ID"},
                 },
-                "required": ["queue_id", "person_id"],
+                "required": ["location_id", "queue_id", "person_id"],
             },
         ),
         Tool(
             name="list_queue_agents",
-            description="List all agents in a call queue",
+            description="List all agents in a call queue (location-scoped)",
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "location_id": {"type": "string", "description": "Location ID"},
                     "queue_id": {"type": "string", "description": "Queue ID"},
                 },
-                "required": ["queue_id"],
+                "required": ["location_id", "queue_id"],
             },
         ),
         # Auto Attendant CRUD
         Tool(
             name="create_auto_attendant",
-            description="Create a new auto attendant",
+            description="Create a new auto attendant. The Webex API requires a "
+            "business schedule name, business-hours and after-hours menus, and "
+            "at least one of phone_number or extension.",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Auto attendant name"},
                     "location_id": {"type": "string", "description": "Location ID"},
-                    "phone_number": {"type": "string", "description": "Phone number"},
-                    "business_schedule": {"type": "object", "description": "Business schedule"},
-                    "menu": {"type": "object", "description": "Menu configuration"},
+                    "business_schedule": {"type": "string", "description": "Name of a schedule defined at the location"},
+                    "business_hours_menu": {"type": "object", "description": "Business-hours menu configuration"},
+                    "after_hours_menu": {"type": "object", "description": "After-hours menu configuration"},
+                    "phone_number": {"type": "string", "description": "Phone number (this or extension is required by the API)"},
+                    "extension": {"type": "string", "description": "Extension (this or phone_number is required by the API)"},
                 },
-                "required": ["name", "location_id"],
+                "required": ["name", "location_id", "business_schedule", "business_hours_menu", "after_hours_menu"],
             },
         ),
         Tool(
             name="update_auto_attendant",
-            description="Update an auto attendant",
+            description="Update an auto attendant (location-scoped)",
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "location_id": {"type": "string", "description": "Location ID"},
                     "auto_attendant_id": {"type": "string", "description": "Auto attendant ID"},
                     "name": {"type": "string", "description": "Auto attendant name"},
                     "phone_number": {"type": "string", "description": "Phone number"},
-                    "business_schedule": {"type": "object", "description": "Business schedule"},
-                    "menu": {"type": "object", "description": "Menu configuration"},
+                    "extension": {"type": "string", "description": "Extension"},
+                    "business_schedule": {"type": "string", "description": "Name of a schedule defined at the location"},
+                    "business_hours_menu": {"type": "object", "description": "Business-hours menu configuration"},
+                    "after_hours_menu": {"type": "object", "description": "After-hours menu configuration"},
                 },
-                "required": ["auto_attendant_id"],
+                "required": ["location_id", "auto_attendant_id"],
             },
         ),
         Tool(
             name="delete_auto_attendant",
-            description="Delete an auto attendant",
+            description="Delete an auto attendant (location-scoped)",
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "location_id": {"type": "string", "description": "Location ID"},
                     "auto_attendant_id": {"type": "string", "description": "Auto attendant ID"},
                 },
-                "required": ["auto_attendant_id"],
+                "required": ["location_id", "auto_attendant_id"],
             },
         ),
         # Hunt Group CRUD
         Tool(
             name="create_hunt_group",
-            description="Create a new hunt group",
+            description="Create a new hunt group. The Webex API requires "
+            "callPolicies (including the ring policy), agents, and at least "
+            "one of phone_number or extension.",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Hunt group name"},
                     "location_id": {"type": "string", "description": "Location ID"},
-                    "phone_number": {"type": "string", "description": "Phone number"},
-                    "distribution": {"type": "string", "description": "Distribution method"},
+                    "call_policies": {"type": "object", "description": "Call policies (policy/ring pattern, ...)"},
+                    "agents": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                        "description": "Agents as objects keyed by id, e.g. [{\"id\": \"<personId>\"}]",
+                    },
+                    "phone_number": {"type": "string", "description": "Phone number (this or extension is required by the API)"},
+                    "extension": {"type": "string", "description": "Extension (this or phone_number is required by the API)"},
                 },
-                "required": ["name", "location_id"],
+                "required": ["name", "location_id", "call_policies", "agents"],
             },
         ),
         Tool(
             name="update_hunt_group",
-            description="Update a hunt group",
+            description="Update a hunt group (location-scoped)",
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "location_id": {"type": "string", "description": "Location ID"},
                     "hunt_group_id": {"type": "string", "description": "Hunt group ID"},
                     "name": {"type": "string", "description": "Hunt group name"},
                     "phone_number": {"type": "string", "description": "Phone number"},
-                    "distribution": {"type": "string", "description": "Distribution method"},
+                    "extension": {"type": "string", "description": "Extension"},
+                    "call_policies": {"type": "object", "description": "Call policies (ring pattern, ...)"},
                 },
-                "required": ["hunt_group_id"],
+                "required": ["location_id", "hunt_group_id"],
             },
         ),
         Tool(
             name="delete_hunt_group",
-            description="Delete a hunt group",
+            description="Delete a hunt group (location-scoped)",
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "location_id": {"type": "string", "description": "Location ID"},
                     "hunt_group_id": {"type": "string", "description": "Hunt group ID"},
                 },
-                "required": ["hunt_group_id"],
+                "required": ["location_id", "hunt_group_id"],
             },
         ),
         Tool(
             name="add_member_to_hunt_group",
-            description="Add a member to a hunt group",
+            description="Add a member (agent) to a hunt group (location-scoped)",
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "location_id": {"type": "string", "description": "Location ID"},
                     "hunt_group_id": {"type": "string", "description": "Hunt group ID"},
                     "person_id": {"type": "string", "description": "User ID"},
                 },
-                "required": ["hunt_group_id", "person_id"],
+                "required": ["location_id", "hunt_group_id", "person_id"],
             },
         ),
         Tool(
             name="remove_member_from_hunt_group",
-            description="Remove a member from a hunt group",
+            description="Remove a member (agent) from a hunt group (location-scoped)",
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "location_id": {"type": "string", "description": "Location ID"},
                     "hunt_group_id": {"type": "string", "description": "Hunt group ID"},
                     "person_id": {"type": "string", "description": "User ID"},
                 },
-                "required": ["hunt_group_id", "person_id"],
+                "required": ["location_id", "hunt_group_id", "person_id"],
             },
         ),
         # Enhanced Phone Number Management
         Tool(
             name="unassign_phone_number",
-            description="Unassign a phone number from a user",
+            description="Unassign a phone number from the person who owns it "
+            "(via a People update; numbers have no per-ID endpoint)",
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "number_id": {"type": "string", "description": "Phone number ID"},
+                    "phone_number": {"type": "string", "description": "The phone number in E.164 format"},
                 },
-                "required": ["number_id"],
+                "required": ["phone_number"],
             },
         ),
         Tool(
             name="assign_phone_number_to_location",
-            description="Assign a phone number to a location",
+            description="Add a phone number to a location "
+            "(POST /telephony/config/locations/{id}/numbers)",
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "number_id": {"type": "string", "description": "Phone number ID"},
+                    "phone_number": {"type": "string", "description": "The phone number in E.164 format"},
                     "location_id": {"type": "string", "description": "Location ID"},
                 },
-                "required": ["number_id", "location_id"],
+                "required": ["phone_number", "location_id"],
             },
         ),
         Tool(
             name="search_available_phone_numbers",
-            description="Search for available phone numbers",
+            description="Search unassigned phone numbers the organization "
+            "already owns at a location (area_code/state are local filters; "
+            "the Webex API cannot shop for new numbers)",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "location_id": {"type": "string", "description": "Location ID"},
-                    "area_code": {"type": "string", "description": "Area code"},
-                    "state": {"type": "string", "description": "State"},
-                    "country": {"type": "string", "description": "Country"},
+                    "area_code": {"type": "string", "description": "Optional area code filter (applied locally)"},
+                    "state": {"type": "string", "description": "Optional state filter (applied locally)"},
+                    "max_results": {"type": "integer", "description": "Max results", "default": 100},
                 },
                 "required": ["location_id"],
             },
@@ -1170,33 +1238,37 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="update_user_voicemail_settings",
-            description="Update voicemail settings for a user",
+            description="Update voicemail settings for a user (merged into the "
+            "person voicemail feature settings; the PIN is set via the "
+            "separate passcode endpoint)",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "person_id": {"type": "string", "description": "User ID"},
                     "enabled": {"type": "boolean", "description": "Enable voicemail"},
-                    "greeting": {"type": "object", "description": "Greeting configuration"},
-                    "pin": {"type": "string", "description": "PIN"},
+                    "settings": {"type": "object", "description": "Additional voicemail settings fields to merge (sendAllCalls, sendBusyCalls, messageStorage, ...)"},
+                    "pin": {"type": "string", "description": "Voicemail passcode to set"},
                 },
                 "required": ["person_id"],
             },
         ),
         Tool(
             name="list_voicemail_messages",
-            description="List voicemail messages for a user",
+            description="List voicemail messages for the AUTHENTICATED user "
+            "(the Webex voiceMessages API is me-scoped and cannot target "
+            "another user's mailbox)",
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "person_id": {"type": "string", "description": "User ID"},
                     "max_results": {"type": "integer", "description": "Max results", "default": 100},
                 },
-                "required": ["person_id"],
+                "required": [],
             },
         ),
         Tool(
             name="get_voicemail_message",
-            description="Get a specific voicemail message",
+            description="Get a specific voicemail message from the "
+            "authenticated user's mailbox",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1207,7 +1279,8 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="delete_voicemail_message",
-            description="Delete a voicemail message",
+            description="Delete a voicemail message from the authenticated "
+            "user's mailbox",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1219,7 +1292,8 @@ async def list_tools() -> list[Tool]:
         # Call Recording Management
         Tool(
             name="list_call_recordings",
-            description="List call recordings",
+            description="List Webex Calling recordings (Converged Recordings "
+            "API; person_id uses the admin listing's owner filter)",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1233,7 +1307,8 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="get_call_recording",
-            description="Get details about a call recording",
+            description="Get details (metadata, incl. download links) about a "
+            "call recording",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1245,7 +1320,9 @@ async def list_tools() -> list[Tool]:
         # Enhanced Reporting
         Tool(
             name="export_call_records",
-            description="Export call records in various formats",
+            description="Export call detail records as CSV or JSON (aggregated "
+            "locally from the detailed-call-history feed; the Webex API has "
+            "no server-side export)",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1259,7 +1336,9 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="get_real_time_call_metrics",
-            description="Get real-time call metrics",
+            description="Get near-real-time call metrics derived from recent "
+            "CDRs (the feed lags >=5 minutes; Webex has no public real-time "
+            "metrics API)",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1270,14 +1349,15 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="get_call_statistics",
-            description="Get detailed call statistics with grouping",
+            description="Get detailed call statistics computed from call "
+            "detail records, with optional grouping",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "start_time": {"type": "string", "description": "Start time (ISO 8601)"},
                     "end_time": {"type": "string", "description": "End time (ISO 8601)"},
                     "location_id": {"type": "string", "description": "Location ID"},
-                    "group_by": {"type": "string", "description": "Group by (user, location, etc.)"},
+                    "group_by": {"type": "string", "description": "Group results by field", "enum": ["user", "location", "direction"]},
                 },
                 "required": ["start_time", "end_time"],
             },
@@ -1295,47 +1375,47 @@ async def list_tools() -> list[Tool]:
                 "required": ["person_id", "start_time", "end_time"],
             },
         ),
-            Tool(
-                name="get_call_statistics_from_cdr",
-                description="Get call statistics for a person or location from call detail records. Calculates total minutes, seconds, and call count from all calls.",
-                inputSchema={
-                    "type": "object",
-                    "properties": {
-                        "person_id": {"type": "string", "description": "User ID (optional)"},
-                        "location_id": {"type": "string", "description": "Location ID (optional)"},
-                        "start_time": {"type": "string", "description": "Start time in ISO 8601 format (e.g., 2024-01-01T00:00:00Z)"},
-                        "end_time": {"type": "string", "description": "End time in ISO 8601 format (e.g., 2024-01-31T23:59:59Z)"},
-                    },
-                    "required": [],
+        Tool(
+            name="get_call_statistics_from_cdr",
+            description="Get call statistics for a person or location from call detail records. Calculates total minutes, seconds, and call count from all calls.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "person_id": {"type": "string", "description": "User ID (optional)"},
+                    "location_id": {"type": "string", "description": "Location ID (optional)"},
+                    "start_time": {"type": "string", "description": "Start time in ISO 8601 format (e.g., 2024-01-01T00:00:00Z)"},
+                    "end_time": {"type": "string", "description": "End time in ISO 8601 format (e.g., 2024-01-31T23:59:59Z)"},
                 },
-            ),
-            Tool(
-                name="get_call_statistics_by_state",
-                description="Get call statistics filtered by US state based on area codes. Analyzes calls TO and FROM a state by matching area codes. Example: 'How many calls to North Carolina were made in the last 48 hours?'",
-                inputSchema={
-                    "type": "object",
-                    "properties": {
-                        "state": {
-                            "type": "string",
-                            "description": "US state name (e.g., 'North Carolina', 'NC', 'north carolina', 'California', 'CA')"
-                        },
-                        "start_time": {
-                            "type": "string",
-                            "description": "Optional start time in ISO 8601 format (e.g., 2024-01-01T00:00:00Z). Defaults to 24 hours ago if not provided."
-                        },
-                        "end_time": {
-                            "type": "string",
-                            "description": "Optional end time in ISO 8601 format (e.g., 2024-01-31T23:59:59Z). Defaults to 1 hour ago if not provided."
-                        },
-                        "direction": {
-                            "type": "string",
-                            "description": "Optional filter: 'to' (calls TO the state), 'from' (calls FROM the state), or omit for both directions",
-                            "enum": ["to", "from"]
-                        },
+                "required": [],
+            },
+        ),
+        Tool(
+            name="get_call_statistics_by_state",
+            description="Get call statistics filtered by US state based on area codes. Analyzes calls TO and FROM a state by matching area codes. Example: 'How many calls to North Carolina were made in the last 48 hours?'",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "state": {
+                        "type": "string",
+                        "description": "US state name (e.g., 'North Carolina', 'NC', 'north carolina', 'California', 'CA')"
                     },
-                    "required": ["state"],
+                    "start_time": {
+                        "type": "string",
+                        "description": "Optional start time in ISO 8601 format (e.g., 2024-01-01T00:00:00Z). Defaults to 24 hours ago if not provided."
+                    },
+                    "end_time": {
+                        "type": "string",
+                        "description": "Optional end time in ISO 8601 format (e.g., 2024-01-31T23:59:59Z). Defaults to 1 hour ago if not provided."
+                    },
+                    "direction": {
+                        "type": "string",
+                        "description": "Optional filter: 'to' (calls TO the state), 'from' (calls FROM the state), or omit for both directions",
+                        "enum": ["to", "from"]
+                    },
                 },
-            ),
+                "required": ["state"],
+            },
+        ),
         # Webhook Management
         Tool(
             name="list_webhooks",
@@ -1428,7 +1508,9 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="get_call_park_settings",
-            description="Get call park settings for a user",
+            description="Get the monitoring settings related to call park for "
+            "a user (monitored call park extensions; Webex has no per-person "
+            "call park settings resource)",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1538,8 +1620,9 @@ async def call_tool(
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "get_call_queue_details":
+            location_id = arguments["location_id"]
             queue_id = arguments["queue_id"]
-            result = await client.get_call_queue_details(queue_id)
+            result = await client.get_call_queue_details(location_id, queue_id)
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "list_auto_attendants":
@@ -1551,8 +1634,9 @@ async def call_tool(
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "get_auto_attendant_details":
+            location_id = arguments["location_id"]
             auto_attendant_id = arguments["auto_attendant_id"]
-            result = await client.get_auto_attendant_details(auto_attendant_id)
+            result = await client.get_auto_attendant_details(location_id, auto_attendant_id)
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "get_call_history":
@@ -1633,15 +1717,14 @@ async def call_tool(
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "get_phone_number_details":
-            number_id = arguments["number_id"]
-            result = await client.get_phone_number_details(number_id)
+            phone_number = arguments["phone_number"]
+            result = await client.get_phone_number_details(phone_number)
             return [TextContent(type="text", text=format_json(result))]
 
         # User Extension Management
         elif name == "update_user_extension":
             person_id = arguments["person_id"]
             extension = arguments.get("extension")
-            extension_dial = arguments.get("extension_dial")
             first_name = arguments.get("first_name")
             last_name = arguments.get("last_name")
             phone_number = arguments.get("phone_number")
@@ -1650,7 +1733,6 @@ async def call_tool(
             result = await client.update_user_extension(
                 person_id=person_id,
                 extension=extension,
-                extension_dial=extension_dial,
                 first_name=first_name,
                 last_name=last_name,
                 phone_number=phone_number,
@@ -1661,20 +1743,18 @@ async def call_tool(
 
         elif name == "assign_phone_number_to_user":
             person_id = arguments["person_id"]
-            phone_number_id = arguments["phone_number_id"]
-            result = await client.assign_phone_number_to_user(person_id, phone_number_id)
+            phone_number = arguments["phone_number"]
+            result = await client.assign_phone_number_to_user(person_id, phone_number)
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "update_user_calling_features":
             person_id = arguments["person_id"]
-            call_park_enabled = arguments.get("call_park_enabled")
             call_forwarding_enabled = arguments.get("call_forwarding_enabled")
             voicemail_enabled = arguments.get("voicemail_enabled")
             call_recording_enabled = arguments.get("call_recording_enabled")
             call_waiting_enabled = arguments.get("call_waiting_enabled")
             result = await client.update_user_calling_features(
                 person_id=person_id,
-                call_park_enabled=call_park_enabled,
                 call_forwarding_enabled=call_forwarding_enabled,
                 voicemail_enabled=voicemail_enabled,
                 call_recording_enabled=call_recording_enabled,
@@ -1684,8 +1764,8 @@ async def call_tool(
 
         # Reporting and Analytics
         elif name == "get_call_detail_records":
-            start_time = arguments.get("start_time")
-            end_time = arguments.get("end_time")
+            start_time = arguments["start_time"]
+            end_time = arguments["end_time"]
             person_id = arguments.get("person_id")
             location_id = arguments.get("location_id")
             max_results = arguments.get("max_results", 100)
@@ -1702,29 +1782,33 @@ async def call_tool(
             start_time = arguments["start_time"]
             end_time = arguments["end_time"]
             location_id = arguments.get("location_id")
-            org_id = arguments.get("org_id")
             result = await client.get_call_analytics(
                 start_time=start_time,
                 end_time=end_time,
                 location_id=location_id,
-                org_id=org_id,
             )
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "get_queue_analytics":
+            location_id = arguments["location_id"]
             queue_id = arguments["queue_id"]
             start_time = arguments["start_time"]
             end_time = arguments["end_time"]
             result = await client.get_queue_analytics(
-                queue_id=queue_id, start_time=start_time, end_time=end_time
+                location_id=location_id,
+                queue_id=queue_id,
+                start_time=start_time,
+                end_time=end_time,
             )
             return [TextContent(type="text", text=format_json(result))]
 
         # Additional Data Retrieval
         elif name == "list_trunk_groups":
-            location_id = arguments.get("location_id")
+            location_name = arguments.get("location_name")
             max_results = arguments.get("max_results", 100)
-            result = await client.list_trunk_groups(location_id=location_id, max_results=max_results)
+            result = await client.list_trunk_groups(
+                location_name=location_name, max_results=max_results
+            )
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "get_trunk_group_details":
@@ -1739,8 +1823,9 @@ async def call_tool(
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "get_hunt_group_details":
+            location_id = arguments["location_id"]
             hunt_group_id = arguments["hunt_group_id"]
-            result = await client.get_hunt_group_details(hunt_group_id)
+            result = await client.get_hunt_group_details(location_id, hunt_group_id)
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "list_call_park_extensions":
@@ -1769,15 +1854,17 @@ async def call_tool(
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "provision_device":
-            device_id = arguments["device_id"]
             person_id = arguments["person_id"]
-            location_id = arguments["location_id"]
-            result = await client.provision_device(device_id, person_id, location_id)
+            mac_address = arguments.get("mac_address")
+            model = arguments.get("model")
+            result = await client.provision_device(
+                person_id, mac_address=mac_address, model=model
+            )
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "activate_device":
-            device_id = arguments["device_id"]
-            result = await client.activate_device(device_id)
+            person_id = arguments["person_id"]
+            result = await client.activate_device(person_id)
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "generate_activation_code":
@@ -1788,9 +1875,13 @@ async def call_tool(
         elif name == "create_device_by_mac":
             mac_address = arguments["mac_address"]
             model = arguments["model"]
+            person_id = arguments.get("person_id")
+            workspace_id = arguments.get("workspace_id")
             result = await client.create_device_by_mac(
                 mac_address=mac_address,
-                model=model
+                model=model,
+                person_id=person_id,
+                workspace_id=workspace_id,
             )
             return [TextContent(type="text", text=format_json(result))]
 
@@ -1811,28 +1902,34 @@ async def call_tool(
 
         # Location CRUD
         elif name == "create_location":
-            name = arguments["name"]
+            location_name = arguments["name"]
             address = arguments["address"]
+            time_zone = arguments["time_zone"]
+            preferred_language = arguments["preferred_language"]
+            announcement_language = arguments.get("announcement_language")
             org_id = arguments.get("org_id")
-            emergency_location = arguments.get("emergency_location")
             result = await client.create_location(
-                name=name,
+                name=location_name,
                 address=address,
+                time_zone=time_zone,
+                preferred_language=preferred_language,
+                announcement_language=announcement_language,
                 org_id=org_id,
-                emergency_location=emergency_location,
             )
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "update_location":
             location_id = arguments["location_id"]
-            name = arguments.get("name")
+            location_name = arguments.get("name")
             address = arguments.get("address")
-            emergency_location = arguments.get("emergency_location")
+            time_zone = arguments.get("time_zone")
+            preferred_language = arguments.get("preferred_language")
             result = await client.update_location(
                 location_id=location_id,
-                name=name,
+                name=location_name,
                 address=address,
-                emergency_location=emergency_location,
+                time_zone=time_zone,
+                preferred_language=preferred_language,
             )
             return [TextContent(type="text", text=format_json(result))]
 
@@ -1883,156 +1980,197 @@ async def call_tool(
 
         # Call Queue Management
         elif name == "create_call_queue":
-            name = arguments["name"]
+            queue_name = arguments["name"]
             location_id = arguments["location_id"]
+            call_policies = arguments["call_policies"]
+            queue_settings = arguments["queue_settings"]
+            agents = arguments["agents"]
             phone_number = arguments.get("phone_number")
-            call_policies = arguments.get("call_policies")
+            extension = arguments.get("extension")
             result = await client.create_call_queue(
-                name=name,
+                name=queue_name,
                 location_id=location_id,
-                phone_number=phone_number,
                 call_policies=call_policies,
+                queue_settings=queue_settings,
+                agents=agents,
+                phone_number=phone_number,
+                extension=extension,
             )
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "update_call_queue":
+            location_id = arguments["location_id"]
             queue_id = arguments["queue_id"]
-            name = arguments.get("name")
+            queue_name = arguments.get("name")
             phone_number = arguments.get("phone_number")
+            extension = arguments.get("extension")
             call_policies = arguments.get("call_policies")
+            queue_settings = arguments.get("queue_settings")
             result = await client.update_call_queue(
+                location_id=location_id,
                 queue_id=queue_id,
-                name=name,
+                name=queue_name,
                 phone_number=phone_number,
+                extension=extension,
                 call_policies=call_policies,
+                queue_settings=queue_settings,
             )
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "delete_call_queue":
+            location_id = arguments["location_id"]
             queue_id = arguments["queue_id"]
-            result = await client.delete_call_queue(queue_id)
+            result = await client.delete_call_queue(location_id, queue_id)
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "add_agent_to_queue":
+            location_id = arguments["location_id"]
             queue_id = arguments["queue_id"]
             person_id = arguments["person_id"]
-            skill_level = arguments.get("skill_level")
-            result = await client.add_agent_to_queue(queue_id, person_id, skill_level)
+            result = await client.add_agent_to_queue(location_id, queue_id, person_id)
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "remove_agent_from_queue":
+            location_id = arguments["location_id"]
             queue_id = arguments["queue_id"]
             person_id = arguments["person_id"]
-            result = await client.remove_agent_from_queue(queue_id, person_id)
+            result = await client.remove_agent_from_queue(location_id, queue_id, person_id)
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "list_queue_agents":
+            location_id = arguments["location_id"]
             queue_id = arguments["queue_id"]
-            result = await client.list_queue_agents(queue_id)
+            result = await client.list_queue_agents(location_id, queue_id)
             return [TextContent(type="text", text=format_json(result))]
 
         # Auto Attendant CRUD
         elif name == "create_auto_attendant":
-            name = arguments["name"]
+            aa_name = arguments["name"]
             location_id = arguments["location_id"]
+            business_schedule = arguments["business_schedule"]
+            business_hours_menu = arguments["business_hours_menu"]
+            after_hours_menu = arguments["after_hours_menu"]
             phone_number = arguments.get("phone_number")
-            business_schedule = arguments.get("business_schedule")
-            menu = arguments.get("menu")
+            extension = arguments.get("extension")
             result = await client.create_auto_attendant(
-                name=name,
+                name=aa_name,
                 location_id=location_id,
-                phone_number=phone_number,
                 business_schedule=business_schedule,
-                menu=menu,
+                business_hours_menu=business_hours_menu,
+                after_hours_menu=after_hours_menu,
+                phone_number=phone_number,
+                extension=extension,
             )
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "update_auto_attendant":
+            location_id = arguments["location_id"]
             auto_attendant_id = arguments["auto_attendant_id"]
-            name = arguments.get("name")
+            aa_name = arguments.get("name")
             phone_number = arguments.get("phone_number")
+            extension = arguments.get("extension")
             business_schedule = arguments.get("business_schedule")
-            menu = arguments.get("menu")
+            business_hours_menu = arguments.get("business_hours_menu")
+            after_hours_menu = arguments.get("after_hours_menu")
             result = await client.update_auto_attendant(
+                location_id=location_id,
                 auto_attendant_id=auto_attendant_id,
-                name=name,
+                name=aa_name,
                 phone_number=phone_number,
+                extension=extension,
                 business_schedule=business_schedule,
-                menu=menu,
+                business_hours_menu=business_hours_menu,
+                after_hours_menu=after_hours_menu,
             )
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "delete_auto_attendant":
+            location_id = arguments["location_id"]
             auto_attendant_id = arguments["auto_attendant_id"]
-            result = await client.delete_auto_attendant(auto_attendant_id)
+            result = await client.delete_auto_attendant(location_id, auto_attendant_id)
             return [TextContent(type="text", text=format_json(result))]
 
         # Hunt Group CRUD
         elif name == "create_hunt_group":
-            name = arguments["name"]
+            group_name = arguments["name"]
             location_id = arguments["location_id"]
+            call_policies = arguments["call_policies"]
+            agents = arguments["agents"]
             phone_number = arguments.get("phone_number")
-            distribution = arguments.get("distribution")
+            extension = arguments.get("extension")
             result = await client.create_hunt_group(
-                name=name,
+                name=group_name,
                 location_id=location_id,
+                call_policies=call_policies,
+                agents=agents,
                 phone_number=phone_number,
-                distribution=distribution,
+                extension=extension,
             )
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "update_hunt_group":
+            location_id = arguments["location_id"]
             hunt_group_id = arguments["hunt_group_id"]
-            name = arguments.get("name")
+            group_name = arguments.get("name")
             phone_number = arguments.get("phone_number")
-            distribution = arguments.get("distribution")
+            extension = arguments.get("extension")
+            call_policies = arguments.get("call_policies")
             result = await client.update_hunt_group(
+                location_id=location_id,
                 hunt_group_id=hunt_group_id,
-                name=name,
+                name=group_name,
                 phone_number=phone_number,
-                distribution=distribution,
+                extension=extension,
+                call_policies=call_policies,
             )
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "delete_hunt_group":
+            location_id = arguments["location_id"]
             hunt_group_id = arguments["hunt_group_id"]
-            result = await client.delete_hunt_group(hunt_group_id)
+            result = await client.delete_hunt_group(location_id, hunt_group_id)
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "add_member_to_hunt_group":
+            location_id = arguments["location_id"]
             hunt_group_id = arguments["hunt_group_id"]
             person_id = arguments["person_id"]
-            result = await client.add_member_to_hunt_group(hunt_group_id, person_id)
+            result = await client.add_member_to_hunt_group(
+                location_id, hunt_group_id, person_id
+            )
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "remove_member_from_hunt_group":
+            location_id = arguments["location_id"]
             hunt_group_id = arguments["hunt_group_id"]
             person_id = arguments["person_id"]
-            result = await client.remove_member_from_hunt_group(hunt_group_id, person_id)
+            result = await client.remove_member_from_hunt_group(
+                location_id, hunt_group_id, person_id
+            )
             return [TextContent(type="text", text=format_json(result))]
 
         # Enhanced Phone Number Management
         elif name == "unassign_phone_number":
-            number_id = arguments["number_id"]
-            result = await client.unassign_phone_number(number_id)
+            phone_number = arguments["phone_number"]
+            result = await client.unassign_phone_number(phone_number)
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "assign_phone_number_to_location":
-            number_id = arguments["number_id"]
+            phone_number = arguments["phone_number"]
             location_id = arguments["location_id"]
-            result = await client.assign_phone_number_to_location(number_id, location_id)
+            result = await client.assign_phone_number_to_location(phone_number, location_id)
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "search_available_phone_numbers":
             location_id = arguments["location_id"]
             area_code = arguments.get("area_code")
             state = arguments.get("state")
-            country = arguments.get("country")
+            max_results = arguments.get("max_results", 100)
             result = await client.search_available_phone_numbers(
                 location_id=location_id,
                 area_code=area_code,
                 state=state,
-                country=country,
+                max_results=max_results,
             )
             return [TextContent(type="text", text=format_json(result))]
 
@@ -2045,17 +2183,16 @@ async def call_tool(
         elif name == "update_user_voicemail_settings":
             person_id = arguments["person_id"]
             enabled = arguments.get("enabled")
-            greeting = arguments.get("greeting")
+            settings = arguments.get("settings")
             pin = arguments.get("pin")
             result = await client.update_user_voicemail_settings(
-                person_id=person_id, enabled=enabled, greeting=greeting, pin=pin
+                person_id=person_id, enabled=enabled, settings=settings, pin=pin
             )
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "list_voicemail_messages":
-            person_id = arguments["person_id"]
             max_results = arguments.get("max_results", 100)
-            result = await client.list_voicemail_messages(person_id, max_results=max_results)
+            result = await client.list_voicemail_messages(max_results=max_results)
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "get_voicemail_message":

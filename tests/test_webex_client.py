@@ -169,11 +169,23 @@ async def test_create_device_by_mac_normalizes_and_validates():
         return httpx.Response(200, json={"id": "dev1"})
 
     client = make_client(handler)
-    await client.create_device_by_mac("aa:bb:cc:dd:ee:ff", "Cisco 8841")
+    await client.create_device_by_mac(
+        "aa:bb:cc:dd:ee:ff", "Cisco 8841", person_id="person-1"
+    )
     assert captured["body"]["mac"] == "AABBCCDDEEFF"
+    assert captured["body"]["personId"] == "person-1"
 
     with pytest.raises(ValueError):
-        await client.create_device_by_mac("ZZZZ", "Cisco 8841")
+        await client.create_device_by_mac("ZZZZ", "Cisco 8841", person_id="person-1")
+
+    # POST /devices requires an owner: exactly one of person_id/workspace_id.
+    with pytest.raises(ValueError):
+        await client.create_device_by_mac("aa:bb:cc:dd:ee:ff", "Cisco 8841")
+    with pytest.raises(ValueError):
+        await client.create_device_by_mac(
+            "aa:bb:cc:dd:ee:ff", "Cisco 8841",
+            person_id="person-1", workspace_id="ws-1",
+        )
     await client.aclose()
 
 

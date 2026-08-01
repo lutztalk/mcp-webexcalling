@@ -1,6 +1,8 @@
 """Webex API Client for interacting with Webex Calling APIs"""
 
 import asyncio
+import base64
+import binascii
 import logging
 import random
 import urllib.parse
@@ -11,6 +13,27 @@ import httpx
 from .config import get_settings
 
 logger = logging.getLogger("mcp_webexcalling")
+
+
+def _hydra_uuid(hydra_id: str) -> str | None:
+    """Extract the bare UUID from a base64 Hydra ID.
+
+    People API IDs are base64 of ``ciscospark://us/PEOPLE/<uuid>`` while CDR
+    records carry the bare ``User UUID``. Returns the lowercase UUID, the
+    input lowercased if it already looks like a bare UUID, or ``None``.
+    """
+    if not hydra_id:
+        return None
+    candidate = hydra_id.strip()
+    try:
+        padded = candidate + "=" * (-len(candidate) % 4)
+        decoded = base64.b64decode(padded).decode("utf-8", errors="strict")
+        if "://" in decoded:
+            return decoded.rsplit("/", 1)[-1].lower() or None
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        pass
+    # Already a bare UUID (or at least not a Hydra ID) — compare as-is.
+    return candidate.lower() or None
 
 
 # HTTP status codes that are worth retrying (transient server / throttling).
@@ -419,6 +442,8 @@ class WebexClient:
             params["orgId"] = org_id
         if location_id:
             params["locationId"] = location_id
+            # The locationId filter is only honoured with calling data.
+            params["callingData"] = "true"
 
         return await self._get_items("/people", params, max_results=max_results)
 
@@ -528,22 +553,24 @@ class WebexClient:
         self, query: str, org_id: str | None = None, max_results: int = 100
     ) -> list[dict[str, Any]]:
         """Search for users by display name or email"""
-        params = {"displayName": query, "max": max_results}
+        params: dict[str, Any] = {"displayName": query}
         if org_id:
             params["orgId"] = org_id
 
-        response = await self._request("GET", "/people", params=params)
+        by_name = await self._get_items("/people", params, max_results=max_results)
         # Also try searching by email
-        email_response = await self._request("GET", "/people", params={"email": query, "max": max_results})
+        by_email = await self._get_items(
+            "/people", {"email": query}, max_results=max_results
+        )
 
         # Combine and deduplicate results
         results = {}
-        for item in response.get("items", []):
+        for item in by_name:
             results[item.get("id")] = item
-        for item in email_response.get("items", []):
+        for item in by_email:
             results[item.get("id")] = item
 
-        return list(results.values())
+        return list(results.values())[:max_results] if max_results else list(results.values())
 
     # ========== License Management ==========
 
@@ -678,217 +705,195 @@ class WebexClient:
 
     # ========== User Extension Management ==========
 
+    # Read-only People API fields that must not be echoed back in a PUT body.
+    _PERSON_READ_ONLY_KEYS = frozenset(
+        {"created", "lastModified", "lastActivity", "status", "invitePending",
+         "loginEnabled", "type", "sipAddresses", "xmppFederationJid"}
+    )
+
     async def update_user_extension(
         self,
         person_id: str,
         extension: str | None = None,
-        extension_dial: str | None = None,
         first_name: str | None = None,
         last_name: str | None = None,
         phone_number: str | None = None,
         mobile_number: str | None = None,
         location_id: str | None = None,
     ) -> dict[str, Any]:
-        """Update user calling extension and settings
+        """Update a user's calling extension and related settings.
 
-        Uses PUT /people/{personId} endpoint as per:
-        https://developer.webex.com/calling/docs/api/v1/people/update-a-person
-
-        Note: Only personId is required. We send only the fields being updated.
-
-        Important: Use the 'extension' field directly (not phoneNumbers work_extension).
-        The extension value should not include the location routing prefix.
+        Update-a-Person is a full-record update, so the current record is
+        fetched with ``callingData=true``, the changes merged in, and the full
+        object PUT back — also with ``callingData=true``, without which the
+        People API silently ignores calling fields (extension, locationId,
+        phoneNumbers) while still returning 200.
         """
-        # Get user details first to extract displayName (required by API)
-        # Use get_user_by_email since we know it returns displayName correctly
-        user_details = None
-        try:
-            # First get basic user details to find email
-            temp_user = await self.get_user_details(person_id)
-            if temp_user and temp_user.get("emails") and len(temp_user["emails"]) > 0:
-                # Use get_user_by_email to get complete user data including displayName
-                user_details = await self.get_user_by_email(temp_user["emails"][0])
-            else:
-                # Fallback to temp_user if no email available
-                user_details = temp_user
-        except Exception as e:
-            raise Exception(f"Unable to retrieve user details: {e!s}. Cannot update extension.")
-
-        if not user_details:
-            raise Exception("Unable to retrieve user details. Cannot update extension.")
-
-        # Extract displayName from user details (required by API)
-        # Always construct from firstName + lastName to ensure we have a valid value
-        display_name = user_details.get("displayName")
-
-        # If displayName is missing or None, construct from firstName + lastName
-        if not display_name or display_name is None or display_name == "":
-            name_parts = []
-            if user_details.get("firstName"):
-                name_parts.append(str(user_details["firstName"]))
-            if user_details.get("lastName"):
-                name_parts.append(str(user_details["lastName"]))
-            if name_parts:
-                display_name = " ".join(name_parts).strip()
-
-        # Final fallback to email if still no displayName
-        if not display_name or display_name is None or display_name == "":
-            if user_details.get("emails") and len(user_details["emails"]) > 0:
-                display_name = str(user_details["emails"][0])
-
-        # Final verification - this should never happen but ensures we catch it
-        if not display_name or display_name is None or display_name == "":
-            raise Exception(f"Cannot determine displayName for user. User data: firstName={user_details.get('firstName')}, lastName={user_details.get('lastName')}, emails={user_details.get('emails')}")
-
-        # Build update payload with displayName (required) and extension field
-        # Send minimal payload: just displayName and extension
-        # The API docs say only personId is required, but displayName is also required in practice
+        current = await self.get_user_calling_settings(person_id)
         update_data = {
-            "displayName": str(display_name).strip()
+            k: v for k, v in current.items()
+            if k not in self._PERSON_READ_ONLY_KEYS
         }
 
-        # Double-check displayName is not empty after strip
-        if not update_data["displayName"]:
-            raise Exception("displayName is empty after processing. Cannot update extension.")
-
-        # Update extension field directly (not phoneNumbers work_extension)
         if extension is not None:
             update_data["extension"] = extension
-
-        if extension_dial is not None:
-            update_data["extensionDial"] = extension_dial
-
-        # Update name fields if provided
         if first_name is not None:
             update_data["firstName"] = first_name
-
         if last_name is not None:
             update_data["lastName"] = last_name
-
-        # Update phoneNumbers array for work/mobile numbers (but NOT extension)
-        # The extension is handled separately via the 'extension' field
-        if phone_number is not None or mobile_number is not None:
-            # Get current phoneNumbers to preserve existing ones
-            try:
-                current_user = await self.get_user_calling_settings(person_id)
-                phone_numbers = current_user.get("phoneNumbers", []).copy()
-            except Exception:
-                phone_numbers = []
-
-            if phone_number is not None:
-                phone_found = False
-                for i, phone in enumerate(phone_numbers):
-                    if phone.get("type") == "work":
-                        phone_numbers[i]["value"] = phone_number
-                        phone_found = True
-                        break
-
-                if not phone_found:
-                    phone_numbers.append({
-                        "type": "work",
-                        "value": phone_number,
-                        "primary": True
-                    })
-
-            if mobile_number is not None:
-                mobile_found = False
-                for i, phone in enumerate(phone_numbers):
-                    if phone.get("type") == "mobile":
-                        phone_numbers[i]["value"] = mobile_number
-                        mobile_found = True
-                        break
-
-                if not mobile_found:
-                    phone_numbers.append({
-                        "type": "mobile",
-                        "value": mobile_number,
-                        "primary": False
-                    })
-
-            update_data["phoneNumbers"] = phone_numbers
-
         if location_id is not None:
             update_data["locationId"] = location_id
 
-        # Try updating via telephony config endpoint first (for extension updates)
-        # If that fails, fall back to /people endpoint
-        try:
-            # Try telephony config endpoint for extension updates
-            return await self._request(
-                "PUT",
-                f"/telephony/config/people/{person_id}",
-                json_data=update_data
-            )
-        except Exception as e:
-            # Fall back to /people endpoint if telephony config doesn't work
-            error_msg = str(e)
-            if "404" in error_msg or "Not Found" in error_msg:
-                # Try the /people endpoint instead
-                return await self._request(
-                    "PUT",
-                    f"/people/{person_id}",
-                    json_data=update_data
+        if phone_number is not None or mobile_number is not None:
+            phone_numbers = [dict(p) for p in current.get("phoneNumbers", [])]
+
+            def _set_number(number_type: str, value: str, primary: bool) -> None:
+                for entry in phone_numbers:
+                    if entry.get("type") == number_type:
+                        entry["value"] = value
+                        return
+                phone_numbers.append(
+                    {"type": number_type, "value": value, "primary": primary}
                 )
-            else:
-                # Re-raise other errors
-                raise
 
-    async def assign_phone_number_to_user(
-        self, person_id: str, phone_number_id: str
-    ) -> dict[str, Any]:
-        """Assign a phone number to a user"""
-        # Get current settings
-        current_settings = await self.get_user_calling_settings(person_id)
-
-        # Get phone number details
-        number_details = await self.get_phone_number_details(phone_number_id)
-
-        # Update with new phone number
-        update_data = {**current_settings}
-        update_data["phoneNumber"] = number_details.get("number")
+            if phone_number is not None:
+                _set_number("work", phone_number, primary=True)
+            if mobile_number is not None:
+                _set_number("mobile", mobile_number, primary=False)
+            update_data["phoneNumbers"] = phone_numbers
 
         return await self._request(
             "PUT",
-            f"/telephony/config/people/{person_id}",
-            json_data=update_data
+            f"/people/{person_id}",
+            params={"callingData": "true"},
+            json_data=update_data,
+        )
+
+    async def assign_phone_number_to_user(
+        self, person_id: str, phone_number: str
+    ) -> dict[str, Any]:
+        """Assign a phone number to a user as their work number.
+
+        Merges the number into the person's ``phoneNumbers`` and PUTs the full
+        record back with ``callingData=true`` (there is no per-number PUT
+        endpoint in the Webex API).
+        """
+        current = await self.get_user_calling_settings(person_id)
+        update_data = {
+            k: v for k, v in current.items()
+            if k not in self._PERSON_READ_ONLY_KEYS
+        }
+
+        phone_numbers = [dict(p) for p in current.get("phoneNumbers", [])]
+        for entry in phone_numbers:
+            if entry.get("type") == "work":
+                entry["value"] = phone_number
+                break
+        else:
+            phone_numbers.append(
+                {"type": "work", "value": phone_number, "primary": True}
+            )
+        update_data["phoneNumbers"] = phone_numbers
+
+        return await self._request(
+            "PUT",
+            f"/people/{person_id}",
+            params={"callingData": "true"},
+            json_data=update_data,
         )
 
     async def update_user_calling_features(
         self,
         person_id: str,
-        call_park_enabled: bool | None = None,
         call_forwarding_enabled: bool | None = None,
         voicemail_enabled: bool | None = None,
         call_recording_enabled: bool | None = None,
         call_waiting_enabled: bool | None = None,
     ) -> dict[str, Any]:
-        """Update user calling features"""
-        current_settings = await self.get_user_calling_settings(person_id)
+        """Update user calling features via the real per-feature endpoints.
 
-        update_data = {**current_settings}
+        Each provided flag is routed to its own Webex Calling person settings
+        resource (``/people/{personId}/features/...``) — there is no bulk
+        "features" object in the Webex API. Forwarding uses the ``always``
+        rule's enabled flag.
+        """
+        results: dict[str, Any] = {"personId": person_id, "updated": []}
 
-        # Update features if provided
-        if "features" not in update_data:
-            update_data["features"] = {}
-
-        if call_park_enabled is not None:
-            update_data["features"]["callPark"] = {"enabled": call_park_enabled}
-        if call_forwarding_enabled is not None:
-            update_data["features"]["callForwarding"] = {"enabled": call_forwarding_enabled}
-        if voicemail_enabled is not None:
-            update_data["features"]["voicemail"] = {"enabled": voicemail_enabled}
-        if call_recording_enabled is not None:
-            update_data["features"]["callRecording"] = {"enabled": call_recording_enabled}
         if call_waiting_enabled is not None:
-            update_data["features"]["callWaiting"] = {"enabled": call_waiting_enabled}
+            await self._request(
+                "PUT",
+                f"/people/{person_id}/features/callWaiting",
+                json_data={"enabled": call_waiting_enabled},
+            )
+            results["updated"].append({"callWaiting": call_waiting_enabled})
 
-        return await self._request(
-            "PUT",
-            f"/telephony/config/people/{person_id}",
-            json_data=update_data
-        )
+        if voicemail_enabled is not None:
+            current = await self._request(
+                "GET", f"/people/{person_id}/features/voicemail"
+            )
+            current["enabled"] = voicemail_enabled
+            await self._request(
+                "PUT", f"/people/{person_id}/features/voicemail", json_data=current
+            )
+            results["updated"].append({"voicemail": voicemail_enabled})
+
+        if call_recording_enabled is not None:
+            current = await self._request(
+                "GET", f"/people/{person_id}/features/callRecording"
+            )
+            current["enabled"] = call_recording_enabled
+            await self._request(
+                "PUT",
+                f"/people/{person_id}/features/callRecording",
+                json_data=current,
+            )
+            results["updated"].append({"callRecording": call_recording_enabled})
+
+        if call_forwarding_enabled is not None:
+            current = await self._request(
+                "GET", f"/people/{person_id}/features/callForwarding"
+            )
+            forwarding = current.get("callForwarding", {})
+            always = forwarding.get("always", {})
+            always["enabled"] = call_forwarding_enabled
+            forwarding["always"] = always
+            current["callForwarding"] = forwarding
+            await self._request(
+                "PUT",
+                f"/people/{person_id}/features/callForwarding",
+                json_data=current,
+            )
+            results["updated"].append({"callForwarding": call_forwarding_enabled})
+
+        if not results["updated"]:
+            results["note"] = "No feature flags were provided; nothing was changed."
+        return results
 
     # ========== Reporting and Analytics ==========
+
+    @staticmethod
+    def _format_cdr_time(date_val: Any) -> str:
+        """Normalize a time value to the CDR API's required format.
+
+        The detailed-call-history API requires ISO 8601 UTC with milliseconds:
+        ``YYYY-MM-DDTHH:MM:SS.mmmZ``. Accepts ISO strings (with or without
+        milliseconds / offsets) and datetime objects; unparseable strings are
+        returned as-is so the API can produce its own validation error.
+        """
+        from datetime import datetime, timezone
+
+        if isinstance(date_val, str):
+            cleaned = date_val.strip()
+            try:
+                dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+            except ValueError:
+                return cleaned
+        else:
+            dt = date_val
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.astimezone(timezone.utc)
+        return dt.strftime(f"%Y-%m-%dT%H:%M:%S.{dt.microsecond // 1000:03d}Z")
 
     async def get_call_detail_records(
         self,
@@ -898,314 +903,189 @@ class WebexClient:
         location_id: str | None = None,
         max_results: int = 100,
     ) -> list[dict[str, Any]]:
-        """Get call detail records (CDRs) for reporting
+        """Get call detail records (CDRs) for reporting.
 
-        Uses the Webex Calling API detailed call history endpoint:
-        https://developer.webex.com/calling/docs/api/v1/reports-detailed-call-history/get-detailed-call-history
+        Uses the Webex Calling detailed call history endpoint
+        (GET {analytics_base_url}/cdr_feed), following pagination. Requires
+        the "Webex Calling Detailed Call History API access" role, and the
+        API only accepts times between 48 hours and 5 minutes ago.
 
-        Endpoint: /cdr_feed
-        Base URL: https://analytics.webexapis.com/v1
-
-        Requires: "Webex Calling Detailed Call History API access" role assigned by an administrator.
+        ``location_id`` is resolved to the location's *name* because the
+        feed's ``locations`` filter matches names as shown in Control Hub.
+        ``person_id`` is applied as a post-filter against each record's
+        ``User UUID`` (the feed has no person query parameter).
         """
-        # Required parameters
         if not start_time:
             raise ValueError("start_time is required for call detail records")
         if not end_time:
             raise ValueError("end_time is required for call detail records")
 
-        # Build query parameters according to API documentation
-        # The API expects ISO 8601 format dates in UTC
-        # Format dates properly - ensure they're strings in correct format
+        start_time_iso_ms = self._format_cdr_time(start_time)
+        end_time_iso_ms = self._format_cdr_time(end_time)
 
-        def format_date_for_api(date_val, format_type='iso_ms'):
-            """Format date for API - handles both string and datetime objects
-
-            format_type options:
-            - 'iso_ms': ISO 8601 with actual milliseconds (YYYY-MM-DDTHH:MM:SS.mmmZ) - PREFERRED
-            - 'iso': ISO 8601 without milliseconds (YYYY-MM-DDTHH:MM:SSZ)
-            - 'epoch': Unix epoch timestamp in milliseconds
-            """
-            from datetime import datetime, timezone
-
-            if isinstance(date_val, str):
-                # If it's already a string, validate and clean it
-                cleaned = date_val.strip()
-
-                # Convert to datetime first for consistent handling
-                try:
-                    # Try parsing as ISO 8601
-                    if 'T' in cleaned:
-                        # Parse ISO format with or without milliseconds
-                        if '.' in cleaned and 'Z' in cleaned:
-                            # Has milliseconds: 2022-06-09T23:27:18.604Z or 2022-06-09T23:27:18.000Z
-                            dt_str = cleaned.replace('Z', '+00:00')
-                            dt = datetime.fromisoformat(dt_str)
-                        elif 'Z' in cleaned:
-                            # No milliseconds: 2022-06-09T23:27:18Z
-                            dt_str = cleaned.replace('Z', '+00:00')
-                            dt = datetime.fromisoformat(dt_str)
-                        elif '+' in cleaned or '-' in cleaned[-6:]:
-                            dt = datetime.fromisoformat(cleaned)
-                        else:
-                            dt = datetime.fromisoformat(cleaned)
-                            dt = dt.replace(tzinfo=timezone.utc)
-                    else:
-                        # Try other formats
-                        dt = datetime.fromisoformat(cleaned)
-                        if dt.tzinfo is None:
-                            dt = dt.replace(tzinfo=timezone.utc)
-                except Exception:
-                    # If parsing fails and format_type is 'iso_ms', we MUST add milliseconds
-                    # Don't return a string without milliseconds - API requires them
-                    if format_type == 'iso_ms':
-                        # Try to extract date parts and add milliseconds
-                        # If it has .000Z, keep it but we'll replace with actual milliseconds
-                        if cleaned.endswith((".000Z", "Z")):
-                            # Try to parse without the Z and add milliseconds
-                            try:
-                                clean_no_z = cleaned.replace('Z', '').replace('.000', '')
-                                if 'T' in clean_no_z:
-                                    dt_temp = datetime.fromisoformat(clean_no_z)
-                                    dt_temp = dt_temp.replace(tzinfo=timezone.utc)
-                                    milliseconds = dt_temp.microsecond // 1000
-                                    if milliseconds == 0:
-                                        milliseconds = 1
-                                    return dt_temp.strftime(f"%Y-%m-%dT%H:%M:%S.{milliseconds:03d}Z")
-                            except:
-                                pass
-                    # If we can't parse, return as-is (but this should rarely happen)
-                    return cleaned
-            else:
-                # Already a datetime object
-                dt = date_val
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-
-            # Format based on requested type
-            if format_type == 'iso_ms':
-                # Include actual milliseconds (3 digits) - API REQUIRES this format
-                # Format: YYYY-MM-DDTHH:MM:SS.mmmZ (e.g., 2022-06-08T21:27:00.604Z)
-                # Convert microseconds to milliseconds (0-999)
-                milliseconds = dt.microsecond // 1000
-                # Use .000Z format (test script shows this works)
-                # The API accepts .000Z format based on the test script
-                return dt.strftime(f"%Y-%m-%dT%H:%M:%S.{milliseconds:03d}Z")
-            elif format_type == 'iso':
-                return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-            elif format_type == 'epoch':
-                # Return epoch timestamp in milliseconds
-                return str(int(dt.timestamp() * 1000))
-            else:
-                return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-        # API REQUIRES ISO 8601 format with milliseconds: YYYY-MM-DDTHH:MM:SS.mmmZ
-        # According to API docs: "Must be formatted as YYYY-MM-DDTHH:MM:SS.mmmZ"
-        # Example: "2022-06-08T21:27:00.604Z"
-        # DO NOT use formats without milliseconds - API will reject them
-
-        # Format with actual milliseconds (REQUIRED by API - no exceptions)
-        start_time_iso_ms = format_date_for_api(start_time, format_type='iso_ms')
-        end_time_iso_ms = format_date_for_api(end_time, format_type='iso_ms')
-
-        # Build base parameters (using ISO format WITH milliseconds - API REQUIRES this)
-        base_params = {
+        params: dict[str, Any] = {
             "startTime": start_time_iso_ms,
             "endTime": end_time_iso_ms,
         }
 
-        # Optional filters
         if location_id:
-            # API uses "locations" parameter (may accept comma-separated list)
-            base_params["locations"] = location_id
+            # The cdr_feed "locations" parameter expects location NAMES (as in
+            # Control Hub), not IDs — resolve the ID unless we were already
+            # given something that does not look like a Hydra ID.
+            location_name = location_id
+            try:
+                location = await self.get_location_details(location_id)
+                location_name = location.get("name") or location_id
+            except WebexApiError:
+                logger.warning(
+                    "Could not resolve location %s to a name; passing the raw "
+                    "value to the CDR locations filter", location_id,
+                )
+            params["locations"] = location_name
 
-        if max_results:
-            base_params["max"] = max_results
-
-        # Try different parameter variations
-        # API REQUIRES: YYYY-MM-DDTHH:MM:SS.mmmZ format (ISO 8601 with milliseconds)
-        # DO NOT try formats without milliseconds - API will reject with "Invalid input string"
-        param_variations = [
-            # 1. Minimal parameters with ISO format WITH milliseconds (REQUIRED by API) - try this first
-            {
-                "startTime": start_time_iso_ms,
-                "endTime": end_time_iso_ms,
-            },
-            # 2. Standard format with all parameters (ISO with ms)
-            base_params.copy(),
-            # 3. Without max parameter
-            {k: v for k, v in base_params.items() if k != "max"},
-            # 4. Without location parameter
-            {k: v for k, v in base_params.items() if k != "locations"},
-            # Note: We do NOT try without milliseconds - API explicitly requires .mmm format
-        ]
-
-        # Note: person_id is not directly supported by /cdr_feed endpoint
-        # We'll filter by person_id after retrieving records if needed
-
-        # Use the correct endpoint and base URL
-        # Base URL: https://analytics.webexapis.com/v1
-        # Endpoint: /cdr_feed
         endpoint = "/cdr_feed"
-        # The CDR feed lives on a different host. We pass it per-request rather
-        # than mutating self.base_url so concurrent calls stay isolated.
         analytics_base_url = self.analytics_base_url
-        last_error = None
 
         try:
-            # Try different parameter variations
-            response = None
-            attempt_count = 0
-            for param_set in param_variations:
-                attempt_count += 1
-                try:
-                    response = await self._request(
-                        "GET", endpoint, params=param_set, base_url=analytics_base_url
-                    )
-                    # If successful, break out of loop
-                    break
-                except Exception as e:
-                    last_error = e
-                    error_str = str(e)
-                    # If it's a 400 error about invalid input/string, try next parameter variation
-                    # (but all variations use milliseconds format as required by API)
-                    if "400" in error_str and ("invalid" in error_str.lower() or "input" in error_str.lower() or "string" in error_str.lower()):
-                        # Try next variation (different parameter combinations, but all with milliseconds)
-                        if attempt_count < len(param_variations):
-                            continue
-                    # For other errors (401, 403, etc.), raise immediately
-                    raise
-
-            if response is None and last_error:
-                # All parameter variations failed
-                # Provide helpful error message with what we tried
-                error_msg = str(last_error)
-
-                # Check if dates are in valid range (API requires 5 minutes to 48 hours ago)
-                from datetime import datetime, timedelta, timezone
-                now = datetime.now(timezone.utc)
-                min_time = now - timedelta(hours=48)
-                max_time = now - timedelta(minutes=5)
-
-                try:
-                    start_dt = datetime.fromisoformat(start_time_iso_ms.replace('Z', '+00:00'))
-                    end_dt = datetime.fromisoformat(end_time_iso_ms.replace('Z', '+00:00'))
-
-                    date_range_issues = []
-                    if start_dt < min_time:
-                        date_range_issues.append(f"startTime ({start_time_iso_ms}) is more than 48 hours ago")
-                    if start_dt > max_time:
-                        date_range_issues.append(f"startTime ({start_time_iso_ms}) is less than 5 minutes ago")
-                    if end_dt < min_time:
-                        date_range_issues.append(f"endTime ({end_time_iso_ms}) is more than 48 hours ago")
-                    if end_dt > max_time:
-                        date_range_issues.append(f"endTime ({end_time_iso_ms}) is less than 5 minutes ago")
-                    if start_dt > end_dt:
-                        date_range_issues.append("startTime must be before endTime")
-
-                    if date_range_issues:
-                        range_msg = "\n".join([f"  - {issue}" for issue in date_range_issues])
-                        raise Exception(
-                            f"Failed to retrieve call detail records. "
-                            f"Date range validation failed:\n{range_msg}\n\n"
-                            f"API requires: startTime and endTime must be between 5 minutes ago and 48 hours ago. "
-                            f"Last API error: {error_msg}"
-                        )
-                except:
-                    pass  # If we can't parse dates, just show the original error
-
-                raise Exception(
-                    f"Failed to retrieve call detail records after trying {len(param_variations)} different parameter combinations. "
-                    f"Last error: {error_msg}. "
-                    f"\n\nDate format used: {start_time_iso_ms} to {end_time_iso_ms} "
-                    f"(ISO 8601 with milliseconds as required by API). "
-                    f"\n\nNote: API requires dates to be between 5 minutes ago and 48 hours ago. "
-                    f"If dates are in range, the format may still be incorrect. "
-                    f"Please check the API documentation for the exact expected format."
-                )
-
-            # The API returns a list of call records directly
-            records = []
-            if isinstance(response, list):
-                records = response
-            elif isinstance(response, dict):
-                # Try common response structures
-                if "items" in response:
-                    records = response.get("items", [])
-                elif "data" in response:
-                    records = response.get("data", [])
-                elif "calls" in response:
-                    records = response.get("calls", [])
-                elif "cdr" in response:
-                    records = response.get("cdr", [])
-                else:
-                    # Return the response as a single-item list if unexpected structure
-                    records = [response] if response else []
-
-            # Filter by person_id if provided (since API doesn't support it directly)
-            if person_id and records:
-                # Filter records where the person matches
-                filtered_records = []
-                for record in records:
-                    # Check various fields where person_id might appear
-                    from_person = record.get("from", {}).get("personId") if isinstance(record.get("from"), dict) else None
-                    to_person = record.get("to", {}).get("personId") if isinstance(record.get("to"), dict) else None
-                    record_person_id = record.get("personId") or record.get("person_id")
-
-                    if person_id in [from_person, to_person, record_person_id]:
-                        filtered_records.append(record)
-                records = filtered_records
-
-            return records
-
-        except Exception as e:
+            records = await self._get_items(
+                endpoint,
+                params,
+                max_results=max_results,
+                base_url=analytics_base_url,
+            )
+        except WebexApiError as e:
             error_msg = str(e)
-            # Provide helpful error message based on common issues
-            if "403" in error_msg or "Forbidden" in error_msg:
-                raise Exception(
-                    f"Access denied (403 Forbidden). "
-                    f"You need the 'Webex Calling Detailed Call History API access' role. "
-                    f"This role must be assigned by another administrator - you cannot assign it to yourself. "
-                    f"Contact your Webex administrator to assign this role to your account. "
-                    f"Original error: {error_msg}"
+            if e.status_code == 400:
+                error_msg += self._describe_cdr_range_problems(
+                    start_time_iso_ms, end_time_iso_ms
                 )
-            elif "401" in error_msg or "Unauthorized" in error_msg:
-                raise Exception(
-                    f"Authentication failed. Check your access token and ensure it has the required scopes. "
-                    f"Original error: {error_msg}"
+                raise WebexApiError(
+                    f"Failed to retrieve call detail records: {error_msg}",
+                    status_code=e.status_code,
+                ) from e
+            if e.status_code == 403:
+                raise WebexApiError(
+                    "Access denied (403 Forbidden). You need the 'Webex Calling "
+                    "Detailed Call History API access' role. This role must be "
+                    "assigned by another administrator - you cannot assign it to "
+                    "yourself. Contact your Webex administrator to assign this "
+                    f"role to your account. Original error: {error_msg}",
+                    status_code=e.status_code,
+                ) from e
+            if e.status_code == 401:
+                raise WebexApiError(
+                    "Authentication failed. Check your access token and ensure "
+                    f"it has the required scopes. Original error: {error_msg}",
+                    status_code=e.status_code,
+                ) from e
+            if e.status_code == 404:
+                raise WebexApiError(
+                    f"Endpoint not found (404). Using endpoint: "
+                    f"{analytics_base_url}{endpoint}. Verify your organization "
+                    "has Webex Calling enabled and the endpoint is available. "
+                    f"Original error: {error_msg}",
+                    status_code=e.status_code,
+                ) from e
+            raise
+
+        # Filter by person if requested. CDR records identify users via the
+        # bare "User UUID" while the People API uses base64 Hydra IDs, so the
+        # ID is decoded before comparing (case-insensitively).
+        if person_id and records:
+            person_uuid = _hydra_uuid(person_id)
+            filtered_records = []
+            for record in records:
+                record_uuid = str(
+                    record.get("User UUID") or record.get("userUuid") or ""
+                ).lower()
+                if person_uuid and record_uuid == person_uuid:
+                    filtered_records.append(record)
+                    continue
+                # Legacy/mock shapes that carry an explicit personId.
+                from_person = (
+                    record.get("from", {}).get("personId")
+                    if isinstance(record.get("from"), dict) else None
                 )
-            elif "404" in error_msg:
-                raise Exception(
-                    f"Endpoint not found (404). "
-                    f"Using endpoint: {analytics_base_url}{endpoint}. "
-                    f"Verify your organization has Webex Calling enabled and the endpoint is available. "
-                    f"Original error: {error_msg}"
+                to_person = (
+                    record.get("to", {}).get("personId")
+                    if isinstance(record.get("to"), dict) else None
                 )
-            else:
-                raise Exception(
-                    f"Failed to retrieve call detail records from {analytics_base_url}{endpoint}. "
-                    f"Error: {error_msg}. "
-                    f"Ensure you have the 'Webex Calling Detailed Call History API access' role assigned."
-                )
+                if person_id in (from_person, to_person, record.get("personId")):
+                    filtered_records.append(record)
+            records = filtered_records
+
+        return records
+
+    @staticmethod
+    def _describe_cdr_range_problems(start_iso: str, end_iso: str) -> str:
+        """Explain date-range violations for a CDR 400 error (or '')."""
+        from datetime import datetime, timedelta, timezone
+
+        try:
+            start_dt = datetime.fromisoformat(start_iso.replace("Z", "+00:00"))
+            end_dt = datetime.fromisoformat(end_iso.replace("Z", "+00:00"))
+        except ValueError:
+            return (
+                "\nDates must be ISO 8601 UTC with milliseconds "
+                "(YYYY-MM-DDTHH:MM:SS.mmmZ)."
+            )
+
+        now = datetime.now(timezone.utc)
+        min_time = now - timedelta(hours=48)
+        max_time = now - timedelta(minutes=5)
+        issues = []
+        if start_dt < min_time:
+            issues.append(f"startTime ({start_iso}) is more than 48 hours ago")
+        if start_dt > max_time:
+            issues.append(f"startTime ({start_iso}) is less than 5 minutes ago")
+        if end_dt < min_time:
+            issues.append(f"endTime ({end_iso}) is more than 48 hours ago")
+        if end_dt > max_time:
+            issues.append(f"endTime ({end_iso}) is less than 5 minutes ago")
+        if start_dt > end_dt:
+            issues.append("startTime must be before endTime")
+        if not issues:
+            return ""
+        joined = "\n".join(f"  - {issue}" for issue in issues)
+        return (
+            f"\nDate range validation failed:\n{joined}\n"
+            "API requires: startTime and endTime must be between 5 minutes "
+            "ago and 48 hours ago."
+        )
+
+    @staticmethod
+    def _cdr_duration(call: dict[str, Any]) -> int:
+        """Duration of a CDR in seconds, coercing string values safely."""
+        raw = call.get("Duration", call.get("duration", 0))
+        try:
+            return int(str(raw or 0).strip() or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    @staticmethod
+    def _cdr_answered(call: dict[str, Any]) -> bool:
+        """Whether a CDR represents an answered/completed call."""
+        answered = call.get("Answered")
+        if answered is not None:
+            return str(answered).strip().lower() == "true"
+        outcome = call.get("Call outcome")
+        if outcome is not None:
+            return str(outcome).strip().lower() == "success"
+        # Legacy/mock shapes.
+        return call.get("status") == "completed"
 
     async def get_call_analytics(
         self,
         start_time: str,
         end_time: str,
         location_id: str | None = None,
-        org_id: str | None = None,
     ) -> dict[str, Any]:
-        """Get call analytics and statistics"""
-        params = {
-            "startTime": start_time,
-            "endTime": end_time,
-        }
-        if location_id:
-            params["locationId"] = location_id
-        if org_id:
-            params["orgId"] = org_id
+        """Get call analytics aggregated from call detail records.
 
-        # Aggregate call history data for analytics
+        Metrics come from the real cdr_feed fields: ``Answered`` /
+        ``Call outcome`` for completion and ``Duration`` (seconds) for talk
+        time.
+        """
         call_history = await self.get_call_detail_records(
             start_time=start_time,
             end_time=end_time,
@@ -1213,14 +1093,10 @@ class WebexClient:
             max_results=1000
         )
 
-        # Calculate basic analytics
         total_calls = len(call_history)
-        completed_calls = sum(1 for call in call_history if call.get("status") == "completed")
-        missed_calls = sum(1 for call in call_history if call.get("status") == "missed")
-        total_duration = sum(
-            call.get("duration", 0) for call in call_history
-            if call.get("duration")
-        )
+        completed_calls = sum(1 for call in call_history if self._cdr_answered(call))
+        missed_calls = total_calls - completed_calls
+        total_duration = sum(self._cdr_duration(call) for call in call_history)
 
         return {
             "totalCalls": total_calls,
@@ -1233,31 +1109,53 @@ class WebexClient:
 
     async def get_queue_analytics(
         self,
+        location_id: str,
         queue_id: str,
         start_time: str,
         end_time: str,
     ) -> dict[str, Any]:
-        """Get analytics for a specific call queue"""
+        """Get analytics for a specific call queue.
 
-        # Get queue details
-        queue_details = await self.get_call_queue_details(queue_id)
+        CDRs carry no ``queueId`` field; queue involvement is matched via the
+        queue's phone number/extension appearing as a called/redirecting party
+        or a ``CallQueue`` related/redirect reason.
+        """
+        queue_details = await self.get_call_queue_details(location_id, queue_id)
+        queue_number = str(queue_details.get("phoneNumber") or "")
+        queue_extension = str(queue_details.get("extension") or "")
 
-        # Get call history filtered by queue
-        # Note: This may require additional API endpoints depending on Webex API
         call_history = await self.get_call_detail_records(
             start_time=start_time,
             end_time=end_time,
             max_results=1000
         )
 
-        # Filter calls related to this queue (if queue information is in call history)
-        queue_calls = [
-            call for call in call_history
-            if queue_id in str(call.get("queueId", ""))
-        ]
+        def _involves_queue(call: dict[str, Any]) -> bool:
+            reasons = " ".join(
+                str(call.get(key) or "")
+                for key in ("Related reason", "Redirect reason", "Transfer related reason")
+            ).lower()
+            if "callqueue" in reasons.replace(" ", ""):
+                return True
+            candidates = [
+                str(call.get(key) or "")
+                for key in (
+                    "Called number", "Calling number", "Redirecting number",
+                    "Transfer related calling number", "Dialed digits",
+                )
+            ]
+            for value in candidates:
+                if queue_number and queue_number in value:
+                    return True
+                if queue_extension and value.strip() == queue_extension:
+                    return True
+            return False
+
+        queue_calls = [call for call in call_history if _involves_queue(call)]
 
         return {
             "queueId": queue_id,
+            "locationId": location_id,
             "queueName": queue_details.get("name"),
             "totalCalls": len(queue_calls),
             "calls": queue_calls[:100],
@@ -1358,41 +1256,66 @@ class WebexClient:
     async def associate_device_to_user(
         self, device_id: str, person_id: str
     ) -> dict[str, Any]:
-        """Associate a device to a user"""
-        return await self._request(
-            "PUT",
-            f"/devices/{device_id}",
-            json_data={"personId": person_id}
+        """Re-home a device to a different user.
+
+        The Devices API has no PUT to reassign a device, so this performs the
+        documented flow: DELETE the device, then generate an activation code
+        for the new owner (the device is re-onboarded with that code).
+        """
+        await self._request("DELETE", f"/devices/{device_id}")
+        activation = await self._request(
+            "POST", "/devices/activationCode", json_data={"personId": person_id}
         )
+        return {
+            "deletedDeviceId": device_id,
+            "personId": person_id,
+            "activation": activation,
+            "note": (
+                "The Webex API cannot reassign a device in place. The device "
+                "was removed; enter the returned activation code on the device "
+                "to register it to the new user."
+            ),
+        }
 
     async def unassociate_device(self, device_id: str) -> dict[str, Any]:
-        """Unassociate a device from a user"""
-        return await self._request(
-            "PUT",
-            f"/devices/{device_id}",
-            json_data={"personId": None}
-        )
+        """Remove a device (the only way the Webex API detaches a device).
+
+        DELETE /devices/{deviceId}; re-add it later with an activation code
+        or by MAC address.
+        """
+        await self._request("DELETE", f"/devices/{device_id}")
+        return {"deviceId": device_id, "deleted": True}
 
     async def provision_device(
-        self, device_id: str, person_id: str, location_id: str
+        self,
+        person_id: str,
+        mac_address: str | None = None,
+        model: str | None = None,
     ) -> dict[str, Any]:
-        """Provision a device for a user"""
-        return await self._request(
-            "PUT",
-            f"/devices/{device_id}",
-            json_data={
-                "personId": person_id,
-                "locationId": location_id,
-                "provisioning": {"method": "automatic"}
-            }
-        )
+        """Provision a device for a user.
 
-    async def activate_device(self, device_id: str) -> dict[str, Any]:
-        """Activate a device"""
-        return await self._request(
-            "POST",
-            f"/devices/{device_id}/activate"
-        )
+        With ``mac_address`` and ``model``: POST /devices (create by MAC,
+        associated to the person). Otherwise: POST /devices/activationCode
+        for manual onboarding.
+        """
+        if mac_address and model:
+            return await self.create_device_by_mac(
+                mac_address, model, person_id=person_id
+            )
+        if mac_address or model:
+            raise ValueError(
+                "Provide both mac_address and model to create by MAC, or "
+                "neither to generate an activation code."
+            )
+        return await self.generate_activation_code(person_id)
+
+    async def activate_device(self, person_id: str) -> dict[str, Any]:
+        """Generate an activation code to activate a device for a user.
+
+        The Devices API has no /devices/{id}/activate action; activation is
+        done by entering a code from POST /devices/activationCode.
+        """
+        return await self.generate_activation_code(person_id)
 
     async def generate_activation_code(
         self, person_id: str
@@ -1420,30 +1343,36 @@ class WebexClient:
         )
 
     async def create_device_by_mac(
-        self, mac_address: str, model: str
+        self,
+        mac_address: str,
+        model: str,
+        person_id: str | None = None,
+        workspace_id: str | None = None,
     ) -> dict[str, Any]:
-        """Create/provision a device by MAC address
+        """Create/provision a device by MAC address.
 
-        Creates a device entry using the MAC address and model.
-        The MAC address should be a 12-digit hexadecimal string (e.g., "AABBCCDDEEFF").
-
-        See: https://developer.webex.com/calling/docs/api/v1/devices/create-a-device-activation-code
-
-        Args:
-            mac_address: 12-digit MAC address (e.g., "AABBCCDDEEFF")
-            model: Device model (e.g., "Cisco 9871")
+        POST /devices requires an owner: exactly one of ``person_id`` or
+        ``workspace_id``. The MAC address must be 12 hex digits.
         """
         # Validate MAC address format (12 hex digits)
         mac_clean = mac_address.replace(":", "").replace("-", "").upper()
         if len(mac_clean) != 12 or not all(c in "0123456789ABCDEF" for c in mac_clean):
             raise ValueError("MAC address must be 12 hexadecimal digits (e.g., 'AABBCCDDEEFF')")
 
-        # Use the official endpoint: POST /devices
-        # Requires mac (12-digit) and model
-        device_data = {
+        if bool(person_id) == bool(workspace_id):
+            raise ValueError(
+                "Exactly one of person_id or workspace_id is required — the "
+                "Webex API associates a device with an owner at creation time."
+            )
+
+        device_data: dict[str, Any] = {
             "mac": mac_clean,
-            "model": model
+            "model": model,
         }
+        if person_id:
+            device_data["personId"] = person_id
+        if workspace_id:
+            device_data["workspaceId"] = workspace_id
 
         return await self._request(
             "POST",
@@ -1452,11 +1381,14 @@ class WebexClient:
         )
 
     async def deactivate_device(self, device_id: str) -> dict[str, Any]:
-        """Deactivate a device"""
-        return await self._request(
-            "POST",
-            f"/devices/{device_id}/deactivate"
-        )
+        """Deactivate (remove) a device.
+
+        The Devices API has no deactivate action; the supported operation is
+        DELETE /devices/{deviceId}. The device can be re-onboarded later with
+        an activation code.
+        """
+        await self._request("DELETE", f"/devices/{device_id}")
+        return {"deviceId": device_id, "deleted": True}
 
     async def get_device_associations(self, device_id: str) -> dict[str, Any]:
         """Get device associations and status"""
@@ -1464,10 +1396,12 @@ class WebexClient:
         return {
             "deviceId": device_id,
             "personId": device.get("personId"),
+            "workspaceId": device.get("workspaceId"),
             "locationId": device.get("locationId"),
-            "status": device.get("status"),
-            "provisioning": device.get("provisioning"),
-            "features": device.get("features", {}),
+            # The Devices API exposes connection state as "connectionStatus".
+            "connectionStatus": device.get("connectionStatus"),
+            "product": device.get("product"),
+            "tags": device.get("tags", []),
         }
 
     async def list_user_devices(self, person_id: str) -> list[dict[str, Any]]:
@@ -1480,18 +1414,26 @@ class WebexClient:
         self,
         name: str,
         address: dict[str, Any],
+        time_zone: str,
+        preferred_language: str,
+        announcement_language: str | None = None,
         org_id: str | None = None,
-        emergency_location: bool | None = None,
     ) -> dict[str, Any]:
-        """Create a new location"""
-        data = {
+        """Create a new location.
+
+        POST /locations requires ``name``, ``address``, ``timeZone`` and
+        ``preferredLanguage``.
+        """
+        data: dict[str, Any] = {
             "name": name,
             "address": address,
+            "timeZone": time_zone,
+            "preferredLanguage": preferred_language,
         }
+        if announcement_language:
+            data["announcementLanguage"] = announcement_language
         if org_id:
             data["orgId"] = org_id
-        if emergency_location is not None:
-            data["emergencyLocation"] = emergency_location
 
         return await self._request("POST", "/locations", json_data=data)
 
@@ -1500,18 +1442,21 @@ class WebexClient:
         location_id: str,
         name: str | None = None,
         address: dict[str, Any] | None = None,
-        emergency_location: bool | None = None,
+        time_zone: str | None = None,
+        preferred_language: str | None = None,
     ) -> dict[str, Any]:
         """Update a location"""
         current = await self.get_location_details(location_id)
-        update_data = {**current}
+        update_data = {k: v for k, v in current.items() if k != "id"}
 
         if name:
             update_data["name"] = name
         if address:
             update_data["address"] = address
-        if emergency_location is not None:
-            update_data["emergencyLocation"] = emergency_location
+        if time_zone:
+            update_data["timeZone"] = time_zone
+        if preferred_language:
+            update_data["preferredLanguage"] = preferred_language
 
         return await self._request("PUT", f"/locations/{location_id}", json_data=update_data)
 
@@ -1544,7 +1489,10 @@ class WebexClient:
         if location_id:
             data["locationId"] = location_id
 
-        return await self._request("POST", "/people", json_data=data)
+        # callingData=true is required for the People API to apply calling
+        # fields such as locationId (omitting it silently drops them).
+        params = {"callingData": "true"} if location_id else None
+        return await self._request("POST", "/people", params=params, json_data=data)
 
     async def update_user(
         self,
@@ -1555,9 +1503,15 @@ class WebexClient:
         emails: list[str] | None = None,
         location_id: str | None = None,
     ) -> dict[str, Any]:
-        """Update a user"""
-        current = await self.get_user_details(person_id)
-        update_data = {**current}
+        """Update a user (full-record merge; callingData applied when needed)."""
+        params = {"callingData": "true"} if location_id else None
+        current = await self._request(
+            "GET", f"/people/{person_id}", params=params
+        )
+        update_data = {
+            k: v for k, v in current.items()
+            if k not in self._PERSON_READ_ONLY_KEYS
+        }
 
         if display_name:
             update_data["displayName"] = display_name
@@ -1570,7 +1524,9 @@ class WebexClient:
         if location_id:
             update_data["locationId"] = location_id
 
-        return await self._request("PUT", f"/people/{person_id}", json_data=update_data)
+        return await self._request(
+            "PUT", f"/people/{person_id}", params=params, json_data=update_data
+        )
 
     async def delete_user(self, person_id: str) -> dict[str, Any]:
         """Delete a user"""
@@ -1917,98 +1873,174 @@ class WebexClient:
 
     # ========== Enhanced Phone Number Management ==========
 
-    async def unassign_phone_number(self, number_id: str) -> dict[str, Any]:
-        """Unassign a phone number from a user"""
-        number = await self.get_phone_number_details(number_id)
-        update_data = {**number}
-        update_data["owner"] = None
+    async def unassign_phone_number(self, phone_number: str) -> dict[str, Any]:
+        """Unassign a phone number from the person who owns it.
 
-        return await self._request(
-            "PUT", f"/telephony/config/numbers/{number_id}", json_data=update_data
+        There is no per-number PUT endpoint; the number's owner is looked up
+        via the org numbers list and the number removed from that person's
+        ``phoneNumbers`` with a full-record People update (callingData=true).
+        """
+        number = await self.get_phone_number_details(phone_number)
+        owner = number.get("owner") or {}
+        owner_id = owner.get("id")
+        owner_type = (owner.get("type") or "").upper()
+
+        if not owner_id:
+            return {
+                "phoneNumber": phone_number,
+                "changed": False,
+                "note": "Number has no owner; nothing to unassign.",
+            }
+        if owner_type not in ("", "PEOPLE", "PERSON"):
+            raise WebexApiError(
+                f"Number {phone_number} is owned by a {owner_type or 'non-person'} "
+                "entity; unassign it from that feature (e.g. the queue or "
+                "auto attendant) instead."
+            )
+
+        current = await self.get_user_calling_settings(owner_id)
+        update_data = {
+            k: v for k, v in current.items()
+            if k not in self._PERSON_READ_ONLY_KEYS
+        }
+        update_data["phoneNumbers"] = [
+            entry for entry in current.get("phoneNumbers", [])
+            if entry.get("value") != phone_number
+        ]
+        await self._request(
+            "PUT",
+            f"/people/{owner_id}",
+            params={"callingData": "true"},
+            json_data=update_data,
         )
+        return {"phoneNumber": phone_number, "changed": True, "previousOwner": owner}
 
     async def assign_phone_number_to_location(
-        self, number_id: str, location_id: str
+        self, phone_number: str, location_id: str
     ) -> dict[str, Any]:
-        """Assign a phone number to a location"""
-        number = await self.get_phone_number_details(number_id)
-        update_data = {**number}
-        update_data["locationId"] = location_id
+        """Add a phone number to a location.
 
-        return await self._request(
-            "PUT", f"/telephony/config/numbers/{number_id}", json_data=update_data
+        POST /telephony/config/locations/{locationId}/numbers — the real
+        operation for putting numbers in a location (numbers cannot be moved
+        between locations with a simple update).
+        """
+        await self._request(
+            "POST",
+            f"/telephony/config/locations/{location_id}/numbers",
+            json_data={"phoneNumbers": [phone_number]},
         )
+        return {"phoneNumber": phone_number, "locationId": location_id, "added": True}
 
     async def search_available_phone_numbers(
         self,
         location_id: str,
         area_code: str | None = None,
         state: str | None = None,
-        country: str | None = None,
+        max_results: int = 100,
     ) -> list[dict[str, Any]]:
-        """Search for available phone numbers"""
-        params = {"locationId": location_id}
-        if area_code:
-            params["areaCode"] = area_code
-        if state:
-            params["state"] = state
-        if country:
-            params["country"] = country
+        """Search unassigned phone numbers the organization already owns.
 
-        response = await self._request("GET", "/telephony/config/availableNumbers", params=params)
-        return response.get("items", [])
+        GET /telephony/config/numbers with ``available=true`` (there is no
+        org-level ``availableNumbers`` endpoint). ``area_code`` and ``state``
+        are applied as local post-filters.
+        """
+        params: dict[str, Any] = {"locationId": location_id, "available": "true"}
+        numbers = await self._get_items(
+            "/telephony/config/numbers", params, max_results=max_results
+        )
+
+        if area_code:
+            from .area_codes import extract_area_code
+
+            numbers = [
+                n for n in numbers
+                if extract_area_code(str(n.get("phoneNumber") or "")) == str(area_code)
+            ]
+        if state:
+            numbers = [
+                n for n in numbers
+                if str(n.get("state") or "").lower() == str(state).lower()
+            ]
+        return numbers
 
     # ========== Voicemail Management ==========
 
     async def get_user_voicemail_settings(self, person_id: str) -> dict[str, Any]:
-        """Get voicemail settings for a user"""
-        settings = await self.get_user_calling_settings(person_id)
-        return settings.get("voicemail", {})
+        """Get voicemail settings for a user.
+
+        GET /people/{personId}/features/voicemail — the person object itself
+        carries no ``voicemail`` key.
+        """
+        return await self._request("GET", f"/people/{person_id}/features/voicemail")
 
     async def update_user_voicemail_settings(
         self,
         person_id: str,
         enabled: bool | None = None,
-        greeting: dict[str, Any] | None = None,
+        settings: dict[str, Any] | None = None,
         pin: str | None = None,
     ) -> dict[str, Any]:
-        """Update voicemail settings for a user"""
-        current = await self.get_user_calling_settings(person_id)
-        update_data = {**current}
+        """Update voicemail settings for a user.
 
-        if "voicemail" not in update_data:
-            update_data["voicemail"] = {}
-
-        if enabled is not None:
-            update_data["voicemail"]["enabled"] = enabled
-        if greeting:
-            update_data["voicemail"]["greeting"] = greeting
+        Merges changes into GET/PUT /people/{personId}/features/voicemail.
+        ``settings`` is merged verbatim into the documented voicemail schema
+        (sendAllCalls, sendBusyCalls, messageStorage, ...). The PIN is set via
+        the separate passcode endpoint.
+        """
+        result: dict[str, Any] = {"personId": person_id}
+        if enabled is not None or settings:
+            current = await self.get_user_voicemail_settings(person_id)
+            update_data = {**current, **(settings or {})}
+            if enabled is not None:
+                update_data["enabled"] = enabled
+            await self._request(
+                "PUT",
+                f"/people/{person_id}/features/voicemail",
+                json_data=update_data,
+            )
+            result["voicemail"] = update_data
         if pin:
-            update_data["voicemail"]["pin"] = pin
-
-        return await self._request(
-            "PUT", f"/telephony/config/people/{person_id}", json_data=update_data
-        )
+            await self._request(
+                "PUT",
+                f"/telephony/config/people/{person_id}/voicemail/passcode",
+                json_data={"passcode": pin},
+            )
+            result["passcodeUpdated"] = True
+        if len(result) == 1:
+            result["note"] = "No changes were provided; nothing was updated."
+        return result
 
     async def list_voicemail_messages(
         self,
-        person_id: str,
         max_results: int = 100,
     ) -> list[dict[str, Any]]:
-        """List voicemail messages for a user"""
-        params = {"max": max_results}
-        response = await self._request(
-            "GET", "/telephony/voicemail/messages", params=params
+        """List voicemail messages for the authenticated user.
+
+        GET /telephony/voiceMessages. The API is me-scoped — it cannot list
+        another user's mailbox.
+        """
+        return await self._get_items(
+            "/telephony/voiceMessages", {}, max_results=max_results
         )
-        return response.get("items", [])
 
     async def get_voicemail_message(self, message_id: str) -> dict[str, Any]:
-        """Get a specific voicemail message"""
-        return await self._request("GET", f"/telephony/voicemail/messages/{message_id}")
+        """Get a specific voicemail message for the authenticated user.
+
+        The API has no per-message GET; the message list is filtered locally.
+        """
+        messages = await self._get_items("/telephony/voiceMessages", {}, max_results=0)
+        for message in messages:
+            if message.get("id") == message_id:
+                return message
+        raise WebexApiError(
+            f"Voicemail message {message_id} not found in the authenticated "
+            "user's mailbox",
+            status_code=404,
+        )
 
     async def delete_voicemail_message(self, message_id: str) -> dict[str, Any]:
-        """Delete a voicemail message"""
-        return await self._request("DELETE", f"/telephony/voicemail/messages/{message_id}")
+        """Delete a voicemail message (authenticated user's mailbox)."""
+        return await self._request("DELETE", f"/telephony/voiceMessages/{message_id}")
 
     # ========== Call Recording Management ==========
 
@@ -2019,34 +2051,51 @@ class WebexClient:
         person_id: str | None = None,
         max_results: int = 100,
     ) -> list[dict[str, Any]]:
-        """List call recordings"""
-        params = {"max": max_results}
-        if start_time:
-            params["startTime"] = start_time
-        if end_time:
-            params["endTime"] = end_time
-        if person_id:
-            params["personId"] = person_id
+        """List Webex Calling recordings.
 
-        return await self._get_items("/telephony/calls/recordings", params, max_results=max_results)
+        Uses the Converged Recordings API (GET /convergedRecordings) with
+        ``from``/``to`` time bounds. When ``person_id`` is given the admin
+        variant is used with an ``ownerId`` filter.
+        """
+        params: dict[str, Any] = {}
+        if start_time:
+            params["from"] = start_time
+        if end_time:
+            params["to"] = end_time
+
+        if person_id:
+            params["ownerId"] = person_id
+            return await self._get_items(
+                "/admin/convergedRecordings", params, max_results=max_results
+            )
+        return await self._get_items(
+            "/convergedRecordings", params, max_results=max_results
+        )
 
     async def get_call_recording(self, recording_id: str) -> dict[str, Any]:
-        """Get details about a call recording"""
-        return await self._request("GET", f"/telephony/calls/recordings/{recording_id}")
+        """Get details (metadata) about a call recording."""
+        return await self._request("GET", f"/convergedRecordings/{recording_id}")
 
     async def download_call_recording(self, recording_id: str) -> bytes:
-        """Download a call recording (returns raw bytes)."""
-        endpoint = f"/telephony/calls/recordings/{recording_id}/download"
-        url = f"{self.base_url}{endpoint}"
-        client = self._get_http_client()
-        try:
-            response = await client.get(url, headers=self.headers)
-            response.raise_for_status()
-            return response.content
-        except httpx.HTTPStatusError as e:
-            raise self._build_status_error(e, "GET", endpoint, url, None)
-        except httpx.RequestError as e:
-            raise WebexApiError(f"Failed to download recording {recording_id}: {e}") from e
+        """Download a call recording (returns raw bytes).
+
+        Recording downloads use the temporary download links included in the
+        recording metadata — there is no ``/download`` sub-path.
+        """
+        metadata = await self.get_call_recording(recording_id)
+        links = metadata.get("temporaryDirectDownloadLinks") or {}
+        download_url = (
+            links.get("audioDownloadLink")
+            or links.get("recordingDownloadLink")
+            or metadata.get("downloadUrl")
+        )
+        if not download_url:
+            raise WebexApiError(
+                f"Recording {recording_id} has no download link in its "
+                "metadata (it may still be processing)."
+            )
+        response = await self._request_raw("GET", download_url)
+        return response.content
 
     # ========== Enhanced Reporting & Analytics ==========
 
@@ -2057,27 +2106,116 @@ class WebexClient:
         format: str = "csv",
         location_id: str | None = None,
     ) -> dict[str, Any]:
-        """Export call records in various formats"""
-        data = {
-            "startTime": start_time,
-            "endTime": end_time,
-            "format": format,
-        }
-        if location_id:
-            data["locationId"] = location_id
+        """Export call detail records as CSV or JSON.
 
-        return await self._request("POST", "/telephony/calls/export", json_data=data)
+        There is no server-side export endpoint in the Webex API; this
+        aggregates the cdr_feed data and renders it locally.
+        """
+        records = await self.get_call_detail_records(
+            start_time=start_time,
+            end_time=end_time,
+            location_id=location_id,
+            max_results=0,
+        )
+        if format.lower() == "json":
+            return {"format": "json", "recordCount": len(records), "records": records}
+
+        import csv
+        import io
+
+        fieldnames: list[str] = []
+        for record in records:
+            for key in record:
+                if key not in fieldnames:
+                    fieldnames.append(key)
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=fieldnames, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(records)
+        return {
+            "format": "csv",
+            "recordCount": len(records),
+            "csv": buffer.getvalue(),
+        }
 
     async def get_real_time_call_metrics(
         self, location_id: str | None = None
     ) -> dict[str, Any]:
-        """Get real-time call metrics"""
-        params = {}
-        if location_id:
-            params["locationId"] = location_id
+        """Get near-real-time call metrics derived from recent CDRs.
 
-        response = await self._request("GET", "/telephony/calls/metrics", params=params)
-        return response.get("metrics", {})
+        Webex has no public real-time metrics endpoint; this aggregates the
+        most recent available detailed-call-history window (the feed lags by
+        at least 5 minutes).
+        """
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+        end_time = (now - timedelta(minutes=6)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        start_time = (now - timedelta(hours=1, minutes=6)).strftime(
+            "%Y-%m-%dT%H:%M:%S.000Z"
+        )
+        records = await self.get_call_detail_records(
+            start_time=start_time,
+            end_time=end_time,
+            location_id=location_id,
+            max_results=1000,
+        )
+        answered = sum(1 for call in records if self._cdr_answered(call))
+        return {
+            "asOf": end_time,
+            "window": {"startTime": start_time, "endTime": end_time},
+            "totalCalls": len(records),
+            "answeredCalls": answered,
+            "unansweredCalls": len(records) - answered,
+            "totalDurationSeconds": sum(self._cdr_duration(c) for c in records),
+            "note": (
+                "Derived from the detailed-call-history feed, which lags real "
+                "time by at least 5 minutes; Webex has no public real-time "
+                "metrics API."
+            ),
+        }
+
+    @staticmethod
+    def _cdr_window(
+        start_time: str | None, end_time: str | None
+    ) -> tuple[str, str]:
+        """Resolve/clamp a time range to the CDR API's accepted window.
+
+        The API requires both bounds to fall between 48 hours and 5 minutes
+        ago. Missing or unparseable values default to (24h-before-end .. 1h
+        ago); provided values are clamped into the window.
+        """
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+
+        def _parse(value: Any) -> datetime | None:
+            if value is None:
+                return None
+            if isinstance(value, datetime):
+                return value
+            text = str(value).strip()
+            if not text:
+                return None
+            try:
+                return datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+
+        end_time_dt = _parse(end_time) or (now - timedelta(hours=1))
+        start_time_dt = _parse(start_time) or (end_time_dt - timedelta(hours=24))
+
+        min_end_time = now - timedelta(minutes=5)
+        max_start_time = now - timedelta(hours=48)
+        end_time_dt = min(end_time_dt, min_end_time)
+        start_time_dt = max(start_time_dt, max_start_time)
+        if start_time_dt >= end_time_dt:
+            start_time_dt = max(end_time_dt - timedelta(hours=24), max_start_time)
+
+        return (
+            start_time_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            end_time_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+        )
 
     async def get_call_statistics_from_cdr(
         self,
@@ -2093,59 +2231,7 @@ class WebexClient:
         If start_time or end_time are not provided, automatically calculates a range
         within the last 48 hours (API requirement: dates must be between 5 minutes and 48 hours ago).
         """
-        from datetime import datetime, timedelta, timezone
-
-        # If times not provided, calculate a default range
-        # API requires: end time must be at least 5 minutes ago, and start time must be within 48 hours
-        now = datetime.now(timezone.utc)
-
-        # Handle end_time (treat empty string as None)
-        if not end_time or (isinstance(end_time, str) and end_time.strip() == ""):
-            # Default: 1 hour ago (well within the 5 minutes requirement)
-            end_time_dt = now - timedelta(hours=1)
-        else:
-            # Parse the provided end_time
-            if isinstance(end_time, str):
-                try:
-                    end_time_dt = datetime.fromisoformat(end_time.replace('Z', '+00:00'))
-                except:
-                    end_time_dt = now - timedelta(hours=1)
-            else:
-                end_time_dt = end_time
-
-        # Handle start_time (treat empty string as None)
-        if not start_time or (isinstance(start_time, str) and start_time.strip() == ""):
-            # Default: 24 hours before end_time (within 48 hour limit)
-            start_time_dt = end_time_dt - timedelta(hours=24)
-        else:
-            # Parse the provided start_time
-            if isinstance(start_time, str):
-                try:
-                    start_time_dt = datetime.fromisoformat(start_time.replace('Z', '+00:00'))
-                except:
-                    start_time_dt = end_time_dt - timedelta(hours=24)
-            else:
-                start_time_dt = start_time
-
-        # Ensure times meet API requirements:
-        # - End time must be at least 5 minutes ago
-        # - Start time must be within 48 hours of now
-        min_end_time = now - timedelta(minutes=5)
-        max_start_time = now - timedelta(hours=48)
-
-        # Adjust end_time if it's too recent
-        end_time_dt = min(end_time_dt, min_end_time)
-
-        # Adjust start_time if it's too old
-        start_time_dt = max(start_time_dt, max_start_time)
-
-        # Ensure start_time is before end_time
-        if start_time_dt >= end_time_dt:
-            start_time_dt = end_time_dt - timedelta(hours=24)
-
-        # Format dates using the simpler format from test script: YYYY-MM-DDTHH:MM:SS.000Z
-        start_time_str = start_time_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
-        end_time_str = end_time_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        start_time_str, end_time_str = self._cdr_window(start_time, end_time)
 
         # Get call detail records
         try:
@@ -2156,25 +2242,21 @@ class WebexClient:
                 end_time=end_time_str,
                 max_results=1000
             )
-        except Exception as e:
-            error_msg = str(e)
-            # Handle rate limiting
-            if "429" in error_msg or "Too Many Requests" in error_msg:
-                raise Exception(
-                    f"Rate limit exceeded (429). Please wait a few minutes before retrying. "
-                    f"Original error: {error_msg}"
-                )
+        except WebexApiError as e:
+            if e.status_code == 429 or "429" in str(e):
+                raise WebexApiError(
+                    "Rate limit exceeded (429). Please wait a few minutes "
+                    f"before retrying. Original error: {e}",
+                    status_code=429,
+                ) from e
             raise
 
         # Calculate statistics for all calls
-        total_minutes = 0
         total_seconds = 0
         completed_calls = []
 
         for call in call_records:
-            # Use actual field names from API response
-            call_duration = call.get("Duration", 0) or call.get("duration", 0)  # in seconds
-
+            call_duration = self._cdr_duration(call)  # in seconds
             # Count all calls with duration > 0 (completed calls)
             if call_duration > 0:
                 completed_calls.append(call)
@@ -2220,7 +2302,6 @@ class WebexClient:
             - state: The normalized state name
             - areaCodes: List of area codes for the state
         """
-        from datetime import datetime, timedelta, timezone
 
         from .area_codes import (
             extract_area_code,
@@ -2238,42 +2319,8 @@ class WebexClient:
         if not area_codes:
             raise ValueError(f"No area codes found for state: {normalized_state}")
 
-        # Calculate time range if not provided
-        now = datetime.now(timezone.utc)
-
-        if not end_time:
-            end_time_dt = now - timedelta(hours=1)
-        else:
-            if isinstance(end_time, str):
-                try:
-                    end_time_dt = datetime.fromisoformat(end_time.replace('Z', '+00:00'))
-                except:
-                    end_time_dt = now - timedelta(hours=1)
-            else:
-                end_time_dt = end_time
-
-        if not start_time:
-            start_time_dt = end_time_dt - timedelta(hours=24)
-        else:
-            if isinstance(start_time, str):
-                try:
-                    start_time_dt = datetime.fromisoformat(start_time.replace('Z', '+00:00'))
-                except:
-                    start_time_dt = end_time_dt - timedelta(hours=24)
-            else:
-                start_time_dt = start_time
-
-        # Ensure times meet API requirements
-        min_end_time = now - timedelta(minutes=5)
-        max_start_time = now - timedelta(hours=48)
-
-        end_time_dt = min(end_time_dt, min_end_time)
-        start_time_dt = max(start_time_dt, max_start_time)
-        if start_time_dt >= end_time_dt:
-            start_time_dt = end_time_dt - timedelta(hours=24)
-
-        start_time_str = start_time_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
-        end_time_str = end_time_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        # Calculate/clamp the time range to the CDR API's accepted window
+        start_time_str, end_time_str = self._cdr_window(start_time, end_time)
 
         # Get all call detail records
         try:
@@ -2282,18 +2329,20 @@ class WebexClient:
                 end_time=end_time_str,
                 max_results=1000
             )
-        except Exception as e:
-            error_msg = str(e)
-            if "429" in error_msg or "Too Many Requests" in error_msg:
-                raise Exception(
-                    f"Rate limit exceeded (429). Please wait a few minutes before retrying. "
-                    f"Original error: {error_msg}"
-                )
+        except WebexApiError as e:
+            if e.status_code == 429 or "429" in str(e):
+                raise WebexApiError(
+                    "Rate limit exceeded (429). Please wait a few minutes "
+                    f"before retrying. Original error: {e}",
+                    status_code=429,
+                ) from e
             raise
 
         # Filter calls by state area codes
         calls_to_state = []
         calls_from_state = []
+        matched_calls = []
+        total_seconds = 0
         total_seconds_to = 0
         total_seconds_from = 0
 
@@ -2328,25 +2377,37 @@ class WebexClient:
             calling_area_code = extract_area_code(str(calling_number))
             called_area_code = extract_area_code(str(called_number))
 
-            call_duration = call.get("Duration", 0) or call.get("duration", 0)
+            call_duration = self._cdr_duration(call)
+            direction_norm = direction.lower() if direction else None
 
-            # Check if call is TO the state (called number matches)
-            if called_area_code and called_area_code in area_codes:
-                if direction is None or direction.lower() == "to":
-                    calls_to_state.append(call)
-                    if call_duration > 0:
-                        total_seconds_to += call_duration
+            is_to = (
+                bool(called_area_code)
+                and called_area_code in area_codes
+                and direction_norm in (None, "to")
+            )
+            is_from = (
+                bool(calling_area_code)
+                and calling_area_code in area_codes
+                and direction_norm in (None, "from")
+            )
 
-            # Check if call is FROM the state (calling number matches)
-            if calling_area_code and calling_area_code in area_codes:
-                if direction is None or direction.lower() == "from":
-                    calls_from_state.append(call)
-                    if call_duration > 0:
-                        total_seconds_from += call_duration
+            if is_to:
+                calls_to_state.append(call)
+                if call_duration > 0:
+                    total_seconds_to += call_duration
+            if is_from:
+                calls_from_state.append(call)
+                if call_duration > 0:
+                    total_seconds_from += call_duration
+            # Count each record once in the combined totals even when it
+            # matches both directions (an intrastate call).
+            if is_to or is_from:
+                matched_calls.append(call)
+                if call_duration > 0:
+                    total_seconds += call_duration
 
         # Calculate totals
-        total_calls = len(calls_to_state) + len(calls_from_state)
-        total_seconds = total_seconds_to + total_seconds_from
+        total_calls = len(matched_calls)
         total_minutes = total_seconds / 60.0
 
         return {
@@ -2361,7 +2422,7 @@ class WebexClient:
             "callsFromState": len(calls_from_state),
             "minutesToState": round(total_seconds_to / 60.0, 2),
             "minutesFromState": round(total_seconds_from / 60.0, 2),
-            "calls": (calls_to_state + calls_from_state)[:100]  # Return first 100 for details
+            "calls": matched_calls[:100]  # Return first 100 for details
         }
 
     async def get_call_statistics(
@@ -2371,31 +2432,54 @@ class WebexClient:
         location_id: str | None = None,
         group_by: str | None = None,
     ) -> dict[str, Any]:
-        """Get detailed call statistics with grouping"""
-        params = {
+        """Get detailed call statistics computed from call detail records.
+
+        There is no ``/telephony/calls/statistics`` endpoint in the Webex API;
+        statistics are aggregated locally from the cdr_feed. ``group_by`` may
+        be ``"user"``, ``"location"`` or ``"direction"`` and groups on the
+        corresponding CDR field.
+        """
+        call_records = await self.get_call_detail_records(
+            start_time=start_time,
+            end_time=end_time,
+            location_id=location_id,
+            max_results=1000
+        )
+
+        answered = sum(1 for call in call_records if self._cdr_answered(call))
+        result: dict[str, Any] = {
             "startTime": start_time,
             "endTime": end_time,
+            "totalCalls": len(call_records),
+            "answeredCalls": answered,
+            "unansweredCalls": len(call_records) - answered,
+            "totalDurationSeconds": sum(self._cdr_duration(c) for c in call_records),
+            "calls": call_records[:100],
         }
-        if location_id:
-            params["locationId"] = location_id
-        if group_by:
-            params["groupBy"] = group_by
 
-        try:
-            response = await self._request("GET", "/telephony/calls/statistics", params=params)
-            return response.get("statistics", {})
-        except Exception:
-            # Fallback: calculate from call detail records
-            call_records = await self.get_call_detail_records(
-                start_time=start_time,
-                end_time=end_time,
-                location_id=location_id,
-                max_results=1000
-            )
-            return {
-                "totalCalls": len(call_records),
-                "calls": call_records[:100]
-            }
+        if group_by:
+            group_field = {
+                "user": "User",
+                "location": "Location",
+                "direction": "Direction",
+            }.get(group_by.lower())
+            if group_field is None:
+                raise ValueError(
+                    f"Unsupported group_by value: {group_by!r}. "
+                    "Use 'user', 'location' or 'direction'."
+                )
+            groups: dict[str, dict[str, Any]] = {}
+            for call in call_records:
+                key = str(call.get(group_field) or "unknown")
+                bucket = groups.setdefault(
+                    key, {"totalCalls": 0, "totalDurationSeconds": 0}
+                )
+                bucket["totalCalls"] += 1
+                bucket["totalDurationSeconds"] += self._cdr_duration(call)
+            result["groupedBy"] = group_by
+            result["groups"] = groups
+
+        return result
 
     async def get_user_call_statistics(
         self,
@@ -2403,11 +2487,15 @@ class WebexClient:
         start_time: str,
         end_time: str,
     ) -> dict[str, Any]:
-        """Get call statistics for a specific user"""
-        return await self.get_call_statistics(
+        """Get call statistics for a specific user.
+
+        Delegates to the CDR aggregation with the person filter applied, so
+        the numbers really are scoped to the requested user.
+        """
+        return await self.get_call_statistics_from_cdr(
+            person_id=person_id,
             start_time=start_time,
             end_time=end_time,
-            group_by="user",
         )
 
     # ========== Webhook & Event Management ==========
@@ -2470,9 +2558,14 @@ class WebexClient:
     # ========== Advanced Features ==========
 
     async def get_call_forwarding_settings(self, person_id: str) -> dict[str, Any]:
-        """Get call forwarding settings for a user"""
-        settings = await self.get_user_calling_settings(person_id)
-        return settings.get("callForwarding", {})
+        """Get call forwarding settings for a user.
+
+        GET /people/{personId}/features/callForwarding — the person object
+        itself carries no ``callForwarding`` key.
+        """
+        return await self._request(
+            "GET", f"/people/{person_id}/features/callForwarding"
+        )
 
     async def update_call_forwarding_settings(
         self,
@@ -2482,35 +2575,53 @@ class WebexClient:
         no_answer: bool | None = None,
         destination: str | None = None,
     ) -> dict[str, Any]:
-        """Update call forwarding settings"""
-        current = await self.get_user_calling_settings(person_id)
-        update_data = {**current}
+        """Update call forwarding settings.
 
-        if "callForwarding" not in update_data:
-            update_data["callForwarding"] = {}
+        The real schema nests ``always``/``busy``/``noAnswer`` as objects with
+        ``enabled`` + ``destination``; the boolean arguments toggle the
+        corresponding rule and ``destination`` is applied to every rule being
+        enabled.
+        """
+        current = await self.get_call_forwarding_settings(person_id)
+        forwarding = current.get("callForwarding", {})
 
-        if always is not None:
-            update_data["callForwarding"]["always"] = always
-        if busy is not None:
-            update_data["callForwarding"]["busy"] = busy
-        if no_answer is not None:
-            update_data["callForwarding"]["noAnswer"] = no_answer
-        if destination:
-            update_data["callForwarding"]["destination"] = destination
+        def _apply(rule_name: str, enabled: bool | None) -> None:
+            if enabled is None:
+                return
+            rule = forwarding.get(rule_name, {})
+            rule["enabled"] = enabled
+            if destination:
+                rule["destination"] = destination
+            forwarding[rule_name] = rule
+
+        _apply("always", always)
+        _apply("busy", busy)
+        _apply("noAnswer", no_answer)
+        current["callForwarding"] = forwarding
 
         return await self._request(
-            "PUT", f"/telephony/config/people/{person_id}", json_data=update_data
+            "PUT",
+            f"/people/{person_id}/features/callForwarding",
+            json_data=current,
         )
 
     async def get_call_park_settings(self, person_id: str) -> dict[str, Any]:
-        """Get call park settings for a user"""
-        settings = await self.get_user_calling_settings(person_id)
-        return settings.get("callPark", {})
+        """Get the monitoring settings related to call park for a user.
+
+        Webex Calling has no person-level call park settings resource; the
+        closest real API is the monitoring feature, which includes monitored
+        call park extensions.
+        """
+        return await self._request("GET", f"/people/{person_id}/features/monitoring")
 
     async def get_simultaneous_ring_settings(self, person_id: str) -> dict[str, Any]:
-        """Get simultaneous ring settings for a user"""
-        settings = await self.get_user_calling_settings(person_id)
-        return settings.get("simultaneousRing", {})
+        """Get simultaneous ring settings for a user.
+
+        GET /people/{personId}/features/simultaneousRing.
+        """
+        return await self._request(
+            "GET", f"/people/{person_id}/features/simultaneousRing"
+        )
 
     async def update_simultaneous_ring_settings(
         self,
@@ -2518,19 +2629,25 @@ class WebexClient:
         enabled: bool | None = None,
         phone_numbers: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Update simultaneous ring settings"""
-        current = await self.get_user_calling_settings(person_id)
-        update_data = {**current}
+        """Update simultaneous ring settings.
 
-        if "simultaneousRing" not in update_data:
-            update_data["simultaneousRing"] = {}
+        Merges into GET/PUT /people/{personId}/features/simultaneousRing;
+        numbers are written in the documented ``{"phoneNumber": ...,
+        "answerCallEnabled": ...}`` shape.
+        """
+        current = await self.get_simultaneous_ring_settings(person_id)
 
         if enabled is not None:
-            update_data["simultaneousRing"]["enabled"] = enabled
+            current["enabled"] = enabled
         if phone_numbers:
-            update_data["simultaneousRing"]["phoneNumbers"] = phone_numbers
+            current["numbers"] = [
+                {"phoneNumber": number, "answerCallEnabled": True}
+                for number in phone_numbers
+            ]
 
         return await self._request(
-            "PUT", f"/telephony/config/people/{person_id}", json_data=update_data
+            "PUT",
+            f"/people/{person_id}/features/simultaneousRing",
+            json_data=current,
         )
 
