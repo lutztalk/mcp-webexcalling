@@ -2664,10 +2664,13 @@ class WebexClient:
     async def get_simultaneous_ring_settings(self, person_id: str) -> dict[str, Any]:
         """Get simultaneous ring settings for a user.
 
-        GET /people/{personId}/features/simultaneousRing.
+        GET /telephony/config/people/{personId}/simultaneousRing. Unlike the
+        classic person settings, simultaneous ring is NOT under
+        ``/people/{id}/features/`` — it is a newer telephony-config resource
+        (verified against the Webex API reference via wxc_sdk's endpoint map).
         """
         return await self._request(
-            "GET", f"/people/{person_id}/features/simultaneousRing"
+            "GET", f"/telephony/config/people/{person_id}/simultaneousRing"
         )
 
     async def update_simultaneous_ring_settings(
@@ -2678,9 +2681,9 @@ class WebexClient:
     ) -> dict[str, Any]:
         """Update simultaneous ring settings.
 
-        Merges into GET/PUT /people/{personId}/features/simultaneousRing;
-        numbers are written in the documented ``{"phoneNumber": ...,
-        "answerCallEnabled": ...}`` shape.
+        Merges into GET/PUT /telephony/config/people/{personId}/
+        simultaneousRing; numbers are written in the documented
+        ``{"phoneNumber": ..., "answerCallEnabled": ...}`` shape.
         """
         current = await self.get_simultaneous_ring_settings(person_id)
 
@@ -2694,7 +2697,7 @@ class WebexClient:
 
         return await self._request(
             "PUT",
-            f"/people/{person_id}/features/simultaneousRing",
+            f"/telephony/config/people/{person_id}/simultaneousRing",
             json_data=current,
         )
 

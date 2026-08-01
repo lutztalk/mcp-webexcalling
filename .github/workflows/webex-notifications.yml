@@ -8,14 +8,37 @@ on:
 jobs:
   notify:
     runs-on: ubuntu-latest
+
     steps:
       - name: Send Webex Notification
-        run: |
-          curl -X POST https://webexapis.com/v1/messages \
-            -H "Authorization: Bearer ${{ secrets.WEBEX_BOT_TOKEN }}" \
-            -H "Content-Type: application/json" \
-            -d '{
-              "roomId": "${{ secrets.WEBEX_ROOM_ID }}",
-              "markdown": "🚀 **New Changes Pushed to Repository**\n\n**Repository:** ${{ github.repository }}\n**Branch:** ${{ github.ref_name }}\n**Author:** ${{ github.actor }}\n**Commit:** `${{ github.sha }}`\n**Message:** ${{ github.event.head_commit.message }}\n\n🔗 [View Changes](${{ github.event.head_commit.url }})"
-            }'
+        env:
+          WEBEX_BOT_TOKEN: ${{ secrets.WEBEX_BOT_TOKEN }}
+          WEBEX_ROOM_ID: ${{ secrets.WEBEX_ROOM_ID }}
 
+          # GitHub context → env vars so untrusted values (especially the
+          # commit message) are never interpolated into the script itself.
+          GITHUB_REPO: ${{ github.repository }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_BRANCH: ${{ github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_COMMIT_MSG: ${{ github.event.head_commit.message }}
+          GITHUB_COMMIT_URL: ${{ github.event.head_commit.url }}
+        run: |
+          MARKDOWN="🚀 **New Changes Pushed to Repository**
+
+          **Repository:** ${GITHUB_REPO}
+          **Branch:** ${GITHUB_BRANCH}
+          **Author:** ${GITHUB_ACTOR}
+          **Commit:** \`${GITHUB_SHA:0:7}\` – ${GITHUB_COMMIT_MSG}
+
+          🔗 [View Changes](${GITHUB_COMMIT_URL})"
+
+          # jq builds the JSON body so quotes/newlines in the commit message
+          # can never break out of the payload or the shell.
+          jq -n --arg roomId "$WEBEX_ROOM_ID" --arg markdown "$MARKDOWN" \
+            '{roomId: $roomId, markdown: $markdown}' > payload.json
+
+          curl -sS -X POST https://webexapis.com/v1/messages \
+            -H "Authorization: Bearer ${WEBEX_BOT_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d @payload.json

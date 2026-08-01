@@ -347,6 +347,28 @@ async def test_hunt_group_add_member_uses_agents_id_objects():
 
 
 @pytest.mark.asyncio
+async def test_simultaneous_ring_uses_telephony_config_path():
+    """Person simultaneous ring is NOT a /people/{id}/features/* resource;
+    the real endpoint is /telephony/config/people/{id}/simultaneousRing
+    (wxc_sdk endpoint map / Webex API reference)."""
+    seen = {"calls": []}
+
+    def handler(request):
+        seen["calls"].append((request.method, request.url.path))
+        return httpx.Response(200, json={"enabled": True, "numbers": []})
+
+    client = make_client(handler)
+    await client.update_simultaneous_ring_settings(
+        "p1", enabled=False, phone_numbers=["+12125550100"]
+    )
+    assert [m for m, _p in seen["calls"]] == ["GET", "PUT"]
+    for _method, path in seen["calls"]:
+        assert path.endswith("/telephony/config/people/p1/simultaneousRing")
+        assert "/features/" not in path
+    await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_voicemail_messages_use_real_path():
     seen = {}
 
