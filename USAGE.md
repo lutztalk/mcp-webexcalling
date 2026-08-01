@@ -1,260 +1,138 @@
 # Usage Guide
 
-## Quick Start
+Example conversations and workflows for the Webex Calling MCP server, once it
+is connected to an MCP client such as Claude Desktop.
 
-### 1. Set Up Environment
+- Installing and connecting: [README quickstart](README.md#quickstart) /
+  [SETUP.md](SETUP.md)
+- Complete reference of all **90 tools** (arguments and descriptions,
+  generated from the code): **[docs/TOOLS.md](docs/TOOLS.md)**
+
+You don't call tools by name in conversation — just ask in plain language and
+the assistant picks the right tool. The tool names below are shown so you can
+find them in the reference.
 
-Create a `.env` file in the project root:
+## First conversation: sanity check
 
-```bash
-WEBEX_ACCESS_TOKEN=your_token_here
-WEBEX_BASE_URL=https://webexapis.com/v1
-```
+> *"Test the Webex connection."*
 
-### 2. Get Webex Access Token
+Runs `test_connection`, which reports whether the token works, who it
+authenticates as, and whether admin/organization access is available. Start
+here whenever something seems off — it turns 401/403 mysteries into a clear
+diagnosis.
 
-1. Go to [Webex Developer Portal](https://developer.webex.com/)
-2. Sign in with your Webex account
-3. Navigate to [My Webex Apps](https://developer.webex.com/my-apps)
-4. Create a new integration or use an existing one
-5. Generate a Personal Access Token or set up OAuth
+## Exploring your organization
 
-**Required Scopes:**
-- `spark:people_read` - Read people information
-- `spark-admin:locations_read` - Read location information
-- `spark-admin:organizations_read` - Read organization information
-- `spark-admin:telephony_config_read` - Read calling configuration
-- `spark-admin:read_call_history` - Read call history (optional)
+> *"What's my Webex organization information?"*
+> *"List all locations."*
+> *"What calling features are configured at the Main Office location?"*
 
-### 3. Run the MCP Server
+Uses `get_organization_info`, `list_locations`, `get_location_details`, and
+`get_location_features` (which summarizes a location's queues, hunt groups,
+auto attendants, and call park extensions in one shot).
 
-#### Option A: Direct Python Execution
+## Users
 
-```bash
-python -m mcp_webexcalling.server
-```
+> *"Find the user with email john.doe@example.com."*
+> *"Search for users named Jane."*
+> *"What are the calling settings for john.doe@example.com?"*
+> *"Set extension 1042 for user Jane Smith."*
 
-#### Option B: With MCP Client (Claude Desktop, etc.)
+Uses `get_user_by_email`, `search_users` (matches **display name or email** —
+the Webex API cannot search by extension), `get_user_calling_settings`, and
+`update_user_extension`. User creation/deletion (`create_user`,
+`delete_user`) and license assignment (`assign_license_to_user`) are available
+too.
 
-Add to your MCP configuration file (e.g., `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS):
+## Phone numbers
 
-```json
-{
-  "mcpServers": {
-    "webex-calling": {
-      "command": "python",
-      "args": ["-m", "mcp_webexcalling.server"],
-      "env": {
-        "WEBEX_ACCESS_TOKEN": "your_token_here"
-      }
-    }
-  }
-}
-```
+> *"List all phone numbers at location Main Office."*
+> *"Which numbers are unassigned at Main Office?"*
+> *"Assign +14085551234 to john.doe@example.com."*
 
-## Available Tools
+Uses `list_phone_numbers`, `search_available_phone_numbers` (lists unassigned
+numbers your org **already owns** — the public API cannot purchase new
+numbers), and `assign_phone_number_to_user`.
 
-### Organization & Location Tools
+## Devices
 
-#### `get_organization_info`
-Get information about your Webex organization.
+> *"Generate an activation code for john.doe@example.com."*
+> *"Create a device with MAC address AA:BB:CC:DD:EE:FF, model 'Cisco 8841', for Jane."*
+> *"What devices does John have?"*
 
-**Example:**
-- "What organizations am I part of?"
-- "Show me my organization details"
+Uses `generate_activation_code`, `create_device_by_mac` (MAC accepted with or
+without separators, normalized to 12 hex digits), and `list_user_devices`.
 
-#### `list_locations`
-List all locations in your organization.
+Notes that come from the Webex API itself:
 
-**Parameters:**
-- `org_id` (optional): Filter by organization ID
-- `max_results` (optional): Maximum results (default: 100)
+- Activation codes are **short-lived (days)** — the `expiryTime` in the
+  response is authoritative. Have the user enter the code on the device
+  promptly.
+- Devices **cannot be reassigned in place**; *"move this device to Jane"*
+  (`associate_device_to_user`) deletes the device and generates an activation
+  code for the new owner, which must be entered on the device.
 
-**Example:**
-- "What locations are in my Webex organization?"
-- "List all locations"
+## Call queues, auto attendants, hunt groups
 
-#### `get_location_details`
-Get detailed information about a specific location.
+> *"What call queues do we have?"*
+> *"Show me details for the Support queue at Main Office."*
+> *"Add jane.smith@example.com as an agent to the Support queue."*
+> *"Create a hunt group called Escalations at Main Office ringing John and Jane."*
 
-**Parameters:**
-- `location_id` (required): The location ID
+Uses `list_call_queues`, `get_call_queue_details`, `add_agent_to_queue`,
+`create_hunt_group`, and friends. Detail and write operations are
+**location-scoped** — the Webex API addresses a queue by location + queue, so
+the assistant may first look up the location. Creating queues, auto
+attendants, and hunt groups requires the same fields the API requires (e.g.
+call policies and at least a phone number or extension); the assistant will
+ask for what's missing.
 
-**Example:**
-- "Show me details for location ID xyz123"
-- "What are the settings for location abc456?"
+## Call history & analytics
 
-### User Tools
+> *"Get call statistics for the last 24 hours."*
+> *"Show me call history for john.doe@example.com since yesterday."*
+> *"How many calls to North Carolina were made in the last 48 hours?"*
 
-#### `list_users`
-List users in your organization.
+Uses `get_call_statistics_from_cdr`, `get_call_history`,
+`get_call_statistics_by_state`, and related tools.
 
-**Parameters:**
-- `org_id` (optional): Filter by organization ID
-- `location_id` (optional): Filter by location ID
-- `max_results` (optional): Maximum results (default: 100)
-
-**Example:**
-- "List all users in my organization"
-- "Show me users at location xyz123"
-
-#### `get_user_details`
-Get detailed information about a specific user by ID.
-
-**Parameters:**
-- `person_id` (required): The user ID
-
-**Example:**
-- "Show me details for user ID xyz123"
-
-#### `get_user_by_email`
-Get user information by email address.
-
-**Parameters:**
-- `email` (required): The user's email address
-
-**Example:**
-- "Get information for john.doe@example.com"
-- "Show me user details for user@company.com"
-
-#### `get_user_calling_settings`
-Get calling settings for a specific user.
-
-**Parameters:**
-- `person_id` (required): The user ID
-
-**Example:**
-- "What are the calling settings for user xyz123?"
-- "Show me calling configuration for john.doe@example.com"
-
-#### `search_users`
-Search for users by display name or email.
-
-**Parameters:**
-- `query` (required): Search query
-- `org_id` (optional): Filter by organization ID
-- `max_results` (optional): Maximum results (default: 100)
-
-**Example:**
-- "Search for users named John"
-- "Find users with email domain example.com"
-
-### Call Queue Tools
-
-#### `list_call_queues`
-List all call queues in your organization.
-
-**Parameters:**
-- `location_id` (optional): Filter by location ID
-- `max_results` (optional): Maximum results (default: 100)
-
-**Example:**
-- "What call queues do we have?"
-- "List all call queues at location xyz123"
-
-#### `get_call_queue_details`
-Get detailed information about a specific call queue.
-
-**Parameters:**
-- `queue_id` (required): The call queue ID
-
-**Example:**
-- "Show me details for call queue xyz123"
-
-### Auto Attendant Tools
-
-#### `list_auto_attendants`
-List all auto attendants in your organization.
-
-**Parameters:**
-- `location_id` (optional): Filter by location ID
-- `max_results` (optional): Maximum results (default: 100)
-
-**Example:**
-- "What auto attendants are configured?"
-- "List auto attendants for location xyz123"
-
-#### `get_auto_attendant_details`
-Get detailed information about a specific auto attendant.
-
-**Parameters:**
-- `auto_attendant_id` (required): The auto attendant ID
-
-**Example:**
-- "Show me details for auto attendant xyz123"
-
-### Call History Tools
-
-#### `get_call_history`
-Get call history for a user or location.
-
-**Parameters:**
-- `person_id` (optional): Filter by user ID
-- `location_id` (optional): Filter by location ID
-- `start_time` (optional): Start time in ISO 8601 format
-- `end_time` (optional): End time in ISO 8601 format
-- `max_results` (optional): Maximum results (default: 100)
-
-**Example:**
-- "Show me call history for the last week"
-- "Get call history for user xyz123"
-- "Show calls from location abc456 between January 1 and January 31"
-
-## Example Queries
-
-Here are some example queries you can ask once the MCP server is connected:
-
-1. **Organization Overview:**
-   - "What's my Webex organization information?"
-   - "How many locations do we have?"
-
-2. **User Management:**
-   - "Find the user with email john.doe@example.com"
-   - "Show me all users at location Main Office"
-   - "What are the calling settings for jane.smith@example.com?"
-
-3. **Call Queue Management:**
-   - "List all our call queues"
-   - "Show me details for the Support queue"
-
-4. **Auto Attendants:**
-   - "What auto attendants are configured?"
-   - "Show me the main auto attendant settings"
-
-5. **Call Analytics:**
-   - "Get call history for the last 7 days"
-   - "Show me calls for user john.doe@example.com this month"
-
-## Testing
-
-You can test the Webex client directly using the example script:
-
-```bash
-python examples/basic_usage.py
-```
-
-Make sure your `.env` file is configured with a valid access token before running.
-
-## Troubleshooting
-
-### Authentication Errors
-
-If you get authentication errors:
-1. Verify your `WEBEX_ACCESS_TOKEN` is correct
-2. Check that your token has the required scopes
-3. Ensure your token hasn't expired
-
-### API Errors
-
-If you encounter API errors:
-1. Check the Webex API status
-2. Verify you have the necessary permissions in your Webex organization
-3. Some endpoints may require admin privileges
-
-### Connection Issues
-
-If the MCP server won't connect:
-1. Verify Python path is correct in your MCP configuration
-2. Check that all dependencies are installed: `pip install -r requirements.txt`
-3. Look for error messages in the MCP client logs
-
+**The window is short by API design:** all of these read the Webex Detailed
+Call History feed, which only accepts ranges **between 48 hours and 5 minutes
+ago**. Tools whose times are optional pick a valid window automatically when
+the times are omitted. An explicit out-of-window range (e.g. "last month") is
+**rejected** by most tools — the error spells out which bound is out of
+range — while the statistics tools (`get_call_statistics_from_cdr`,
+`get_user_call_statistics`, `get_call_statistics_by_state`) **clamp** a
+supplied range into the window instead. The feed also requires the "Webex
+Calling Detailed Call History API access" role in Control Hub. *"Export the
+last 48 hours of calls as CSV"* (`export_call_records`) builds the CSV
+locally from the same feed.
+
+## Voicemail
+
+> *"Enable voicemail for john.doe@example.com."*
+> *"List my voicemail messages."*
+
+Per-user voicemail **settings** are admin-manageable
+(`get/update_user_voicemail_settings`). Voicemail **messages**, however, are
+me-scoped by the Webex API: `list_voicemail_messages` reads the
+**authenticated user's** mailbox (the token owner's), not other users'.
+
+## Webhooks
+
+> *"Create a webhook that sends telephony call events to https://example.com/hook."*
+
+Uses `create_webhook` / `list_webhooks` / etc. These manage webhook
+*registrations*; the events are delivered to the HTTPS receiver you specify —
+this stdio server does not itself receive or process events.
+
+## Troubleshooting a conversation
+
+- **401 errors** — personal access tokens expire after 12 hours; run
+  `test_connection`, then mint a fresh token if needed.
+- **403 errors** — the token lacks admin scopes or roles (bot tokens always
+  403 on Calling admin APIs). See
+  [README — Authentication & tokens](README.md#authentication--tokens).
+- **Empty analytics** — check the requested range against the 48-hour CDR
+  window above.
+- More in [SETUP.md — Troubleshooting](SETUP.md#troubleshooting).

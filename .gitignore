@@ -31,3 +31,5 @@ htmlcov/
 .dmypy.json
 dmypy.json
 
+.ruff_cache/
+.claude/

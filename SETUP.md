@@ -1,141 +1,116 @@
 # Setup Guide
 
-## Installation
+A detailed install and configuration walkthrough. If you just want the short
+version, the [README quickstart](README.md#quickstart) covers the happy path;
+this document adds the full configuration reference and troubleshooting.
 
-### 1. Clone or Navigate to the Project
+- Tokens, scopes, and production auth: [README — Authentication & tokens](README.md#authentication--tokens)
+- Example conversations: [USAGE.md](USAGE.md)
+- Complete tool reference: [docs/TOOLS.md](docs/TOOLS.md)
+
+## 1. Install
+
+Requires **Python 3.10 or newer**.
+
+The package is not published on PyPI; install from a clone:
 
 ```bash
+git clone https://github.com/lutztalk/mcp-webexcalling.git
 cd mcp-webexcalling
-```
-
-### 2. Create a Virtual Environment (Recommended)
-
-```bash
 python3 -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-```
-
-### 3. Install Dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
-Or install in development mode:
-
-```bash
+source venv/bin/activate   # Windows: venv\Scripts\activate
+python -m pip install -U pip   # editable installs need a reasonably new pip
 pip install -e .
 ```
 
-### 4. Configure Environment Variables
+(The `pip` upgrade matters on older distros: the pip bundled with some system
+Pythons predates modern PEP 660 editable installs and fails on
+`pip install -e .`.)
 
-Create a `.env` file in the project root:
+`pip install -e .` installs the package and all runtime dependencies, which
+are declared in `pyproject.toml` — the single source of truth.
+`requirements.txt` does not repeat that list; it is a one-line `-e .` pointer
+kept so `pip install -r requirements.txt` has the same effect. For
+development (tests, lint), install the dev extras instead:
 
 ```bash
-cp .env.example .env  # If .env.example exists
-# Or create manually:
-touch .env
+pip install -e ".[dev]"
 ```
 
-Edit `.env` and add your Webex credentials:
+## 2. Configure
 
-```env
-WEBEX_ACCESS_TOKEN=your_webex_access_token_here
-WEBEX_BASE_URL=https://webexapis.com/v1
+The server reads its settings from **environment variables** or a **`.env`
+file at the project root** (the cloned `mcp-webexcalling/` directory).
+Environment variables take precedence. When launched by Claude Desktop, the
+`env` block of `claude_desktop_config.json` sets environment variables — that
+is usually all you need, and no `.env` file is required.
+
+To use a `.env` file instead (create it in the repository root):
+
+```bash
+cp .env.example .env
+# then edit .env and set WEBEX_ACCESS_TOKEN
 ```
 
-> **Tip:** A complete, annotated template lives in [`.env.example`](.env.example).
-> You can either use a `.env` file **or** set these as real environment
-> variables (for example in the `env` block of `claude_desktop_config.json`).
-> Environment variables take precedence over the `.env` file.
+The `.env` path is resolved **relative to the installed package** — for the
+editable install above, the repository root — *not* relative to the process
+working directory. A `.env` in whatever directory the server happens to be
+launched from is ignored; conversely, the repo-root `.env` is found no matter
+where the server is started from. (With a non-editable install there is no
+sensible `.env` location — use environment variables.)
 
-#### Optional configuration
+Both `.env` and `claude_desktop_config.json` hold the token in **plain
+text** — treat them like password files: tight permissions, never commit or
+share them. `.env` is already in `.gitignore`.
 
-These all have sensible defaults and can be set via the environment or `.env`:
+### Configuration reference
+
+Only `WEBEX_ACCESS_TOKEN` is required. Everything else has sensible defaults:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `WEBEX_ACCESS_TOKEN` | *(required)* | Webex access token. How to get one: [README — Authentication & tokens](README.md#authentication--tokens). |
+| `WEBEX_BASE_URL` | `https://webexapis.com/v1` | Base URL for the standard Webex APIs. |
+| `WEBEX_ANALYTICS_BASE_URL` | `https://analytics.webexapis.com/v1` | Host for the detailed call history (CDR) APIs. |
 | `WEBEX_REQUEST_TIMEOUT` | `30` | Per-request timeout (seconds). |
 | `WEBEX_MAX_RETRIES` | `3` | Automatic retries for transient errors (429/5xx/network). Honors `Retry-After`. |
 | `WEBEX_RETRY_BACKOFF` | `0.5` | Base for exponential backoff (seconds). |
 | `WEBEX_MAX_CONNECTIONS` | `20` | Pooled HTTP connections (a single client is reused across requests). |
-| `WEBEX_ANALYTICS_BASE_URL` | `https://analytics.webexapis.com/v1` | Host for detailed call history (CDR) APIs. |
 | `WEBEX_LOG_LEVEL` | `INFO` | Log verbosity; logs are written to stderr. |
 
-### 5. Get Webex Access Token
-
-#### Option A: Personal Access Token (Easiest)
-
-1. Go to [Webex Developer Portal](https://developer.webex.com/)
-2. Sign in with your Webex account
-3. Click your profile → Personal Access Tokens
-4. Click "Create a Token"
-5. Name it (e.g., "MCP Server")
-6. Copy the token and add it to your `.env` file
-
-#### Option B: OAuth Integration
-
-1. Go to [My Webex Apps](https://developer.webex.com/my-apps)
-2. Create a new integration
-3. Set up OAuth redirect URIs
-4. Get Client ID and Client Secret
-5. Implement OAuth flow to get access token
-
-**Required Scopes for Webex Calling:**
-- `spark:people_read` - Read people information
-- `spark-admin:locations_read` - Read location information
-- `spark-admin:organizations_read` - Read organization information
-- `spark-admin:telephony_config_read` - Read calling configuration
-- `spark-admin:read_call_history` - Read call history
-
-### 6. Test the Setup
-
-Run the example script to verify everything works:
+## 3. Run the server
 
 ```bash
-python examples/basic_usage.py
+python -m mcp_webexcalling.server
 ```
 
-You should see output showing your organization, locations, users, etc.
+or, equivalently, the console script installed with the package:
 
-## Configure MCP Client
+```bash
+mcp-webexcalling
+```
+
+The server speaks MCP over stdio: it reads requests on stdin and writes
+responses on stdout (all logging goes to stderr). Started in a terminal it
+will sit silently waiting for a client — that is normal. Normally your MCP
+client launches it for you.
+
+## 4. Connect an MCP client
 
 ### Claude Desktop
 
-Add to your MCP configuration file:
+Config file location:
 
-**macOS:**
-`~/Library/Application Support/Claude/claude_desktop_config.json`
-
-**Windows:**
-`%APPDATA%\Claude\claude_desktop_config.json`
-
-**Linux:**
-`~/.config/Claude/claude_desktop_config.json`
+- **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Linux:** `~/.config/Claude/claude_desktop_config.json`
+- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
 
 ```json
 {
   "mcpServers": {
     "webex-calling": {
-      "command": "python",
+      "command": "/absolute/path/to/mcp-webexcalling/venv/bin/python",
       "args": ["-m", "mcp_webexcalling.server"],
-      "env": {
-        "WEBEX_ACCESS_TOKEN": "your_token_here",
-        "WEBEX_BASE_URL": "https://webexapis.com/v1"
-      }
-    }
-  }
-}
-```
-
-**Note:** Use absolute paths if needed:
-```json
-{
-  "mcpServers": {
-    "webex-calling": {
-      "command": "/path/to/venv/bin/python",
-      "args": ["-m", "mcp_webexcalling.server"],
-      "cwd": "/path/to/mcp-webexcalling",
       "env": {
         "WEBEX_ACCESS_TOKEN": "your_token_here"
       }
@@ -144,66 +119,92 @@ Add to your MCP configuration file:
 }
 ```
 
-### Other MCP Clients
+Important:
 
-The server uses stdio (standard input/output) for communication. Most MCP clients support this format:
+- **`command` must point at the venv's Python** (Windows:
+  `C:\path\to\mcp-webexcalling\venv\Scripts\python.exe`). A bare
+  `"command": "python"` launches the system interpreter, which cannot import
+  the package installed in the venv and dies with `ModuleNotFoundError`.
+- You may see a `"cwd"` key in older examples; it is unnecessary. Nothing in
+  this server depends on the working directory — the `.env` file is located
+  via the project root of the install, not via `cwd` (see
+  [Configure](#2-configure)) — and `cwd` is not part of Claude Desktop's
+  documented `command`/`args`/`env` config surface, so some client versions
+  ignore it.
+- Alternatively set `command` to
+  `/absolute/path/to/mcp-webexcalling/venv/bin/mcp-webexcalling` with no
+  `args`.
+
+Restart Claude Desktop after editing the file, confirm "webex-calling"
+appears in the MCP servers list, then ask it to run **`test_connection`**.
+
+### Other MCP clients
+
+Any client that can spawn a stdio MCP server works the same way: run the venv
+Python with `-m mcp_webexcalling.server` (or the `mcp-webexcalling` script)
+and pass `WEBEX_ACCESS_TOKEN` in the environment.
+
+## 5. Verify
+
+The fastest check is the **`test_connection`** tool from your MCP client: it
+verifies the token, reports who it authenticates as, and whether
+admin/organization access is available.
+
+From the shell you can verify the token independently:
 
 ```bash
-python -m mcp_webexcalling.server
+curl -H "Authorization: Bearer YOUR_TOKEN" https://webexapis.com/v1/people/me
 ```
 
-The server will read from stdin and write to stdout in the MCP protocol format.
+You can also run the example script (it calls the real Webex API and needs
+`WEBEX_ACCESS_TOKEN` set):
+
+```bash
+python examples/basic_usage.py
+```
 
 ## Troubleshooting
 
-### Import Errors
+### Server disconnected / won't start
 
-If you get import errors:
+1. Verify `command` points at the **venv** Python (see above — this is the
+   most common failure).
+2. Test manually: `/path/to/venv/bin/python -m mcp_webexcalling.server`
+   should start, log a startup line to stderr, and then wait silently for a
+   client. (The server starts even without a token — a missing token is
+   reported as an actionable error on the first tool call.)
+3. Check the MCP client's logs for the server's stderr output.
+
+### `ModuleNotFoundError` / import errors
+
 ```bash
-# Make sure you're in the virtual environment
 source venv/bin/activate
-
-# Reinstall dependencies
-pip install -r requirements.txt
+pip install -e .
 ```
 
-### Authentication Errors
+and make sure Claude Desktop uses that venv's Python.
 
-If you see authentication errors:
-1. Verify your token is correct in `.env`
-2. Check token expiration
-3. Ensure token has required scopes
-4. Test token manually:
-   ```bash
-   curl -H "Authorization: Bearer YOUR_TOKEN" https://webexapis.com/v1/people/me
-   ```
-5. Or just ask your MCP client to run the **`test_connection`** tool — it
-   verifies the token, reports who it authenticates as, and tells you whether
-   admin/organization access is available.
+### Authentication errors (401)
 
-### MCP Connection Issues
+1. Personal access tokens expire after **12 hours** — generate a fresh one.
+2. Run `test_connection` — it distinguishes an invalid token from missing
+   permissions (see the 403 section below for the permission side).
 
-If the MCP client can't connect:
-1. Verify Python path is correct
-2. Test server manually:
-   ```bash
-   python -m mcp_webexcalling.server
-   ```
-   (Should not output errors immediately)
-3. Check MCP client logs for errors
-4. Ensure all dependencies are installed
+### Permission errors (403)
 
-### Permission Errors
+1. Most tools need a token from an **org administrator**; verify your account
+   has admin access.
+2. OAuth integrations must include the right scopes — see the
+   [scope table](README.md#authentication--tokens).
+3. CDR/analytics tools additionally need the "Webex Calling Detailed Call
+   History API access" role assigned in Control Hub.
+4. **Bot tokens always get 403 on Calling admin APIs** — they cannot hold
+   admin scopes. Use an admin-authorized integration or Service App instead.
 
-Some endpoints require admin privileges. If you get permission errors:
-1. Verify your Webex account has admin access
-2. Check that your token was generated with admin scopes
-3. Contact your Webex administrator if needed
+### API errors (4xx/5xx from Webex)
 
-## Next Steps
-
-Once setup is complete:
-1. Read [USAGE.md](USAGE.md) for detailed tool documentation
-2. Try the example queries in the README
-3. Explore the available tools through your MCP client
-
+Errors surface with their HTTP status and the API's explanation. Transient
+failures (429/5xx/network) are retried automatically; persistent ones are
+real answers from the API — check the message, and remember the
+[Webex API limitations](README.md#webex-api-limitations-worth-knowing)
+(e.g. the 48-hour CDR window).

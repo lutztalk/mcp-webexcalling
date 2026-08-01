@@ -1,88 +1,104 @@
-"""Example usage of the MCP Webex Calling Server
+#!/usr/bin/env python3
+"""Example: use the WebexClient library directly (without an MCP client).
 
-This script demonstrates how to interact with the Webex Calling APIs
-directly using the WebexClient.
+WARNING: running this script sends real requests to the Webex API
+(https://webexapis.com) using the token in WEBEX_ACCESS_TOKEN. It only
+performs read operations (who am I, list locations/users/queues/auto
+attendants), but it does require a real token with at least read access.
+
+Setup (from the repository root):
+
+    pip install -e .
+    export WEBEX_ACCESS_TOKEN=your_token_here   # or set it in .env at the repo root
+    python examples/basic_usage.py
+
+Get a token at https://developer.webex.com (profile avatar -> Personal Access
+Tokens; expires after 12 hours). See README.md for production token options.
 """
 
 import asyncio
-import sys
 import os
-from pathlib import Path
+import sys
 
-# Add parent directory to path to import mcp_webexcalling
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-from mcp_webexcalling.webex_client import WebexClient
-from mcp_webexcalling.config import get_settings
+from mcp_webexcalling.webex_client import WebexApiError, WebexClient
 
 
-async def main():
-    """Example usage of WebexClient"""
-    try:
-        # Initialize client
-        client = WebexClient()
+async def main() -> int:
+    async with WebexClient() as client:
+        print("=== Webex Calling API examples (read-only) ===\n")
 
-        print("=== Webex Calling API Examples ===\n")
+        # 1. Sanity check: does the token work, and does it have admin access?
+        print("1. Testing the connection...")
+        status = await client.test_connection()
+        if not status.get("ok"):
+            print(f"   Token check FAILED: {status.get('error')}")
+            if status.get("hint"):
+                print(f"   Hint: {status['hint']}")
+            return 1
+        who = status.get("authenticatedAs", {})
+        print(f"   Authenticated as: {who.get('displayName')} {who.get('emails')}")
+        print(f"   Admin/org access: {status.get('adminAccess')}\n")
 
-        # Example 1: Get organization info
-        print("1. Getting organization information...")
+        # 2. Organization info
+        print("2. Getting organization information...")
         org_info = await client.get_organization_info()
-        print(f"   Organizations found: {len(org_info.get('items', []))}\n")
+        print(f"   Organizations visible: {len(org_info.get('items', []))}\n")
 
-        # Example 2: Get authenticated user info
-        print("2. Getting authenticated user information...")
-        my_info = await client.get_my_info()
-        print(f"   User: {my_info.get('displayName')} ({my_info.get('emails', [None])[0]})\n")
-
-        # Example 3: List locations
+        # 3. Locations
         print("3. Listing locations...")
         locations = await client.list_locations(max_results=10)
         print(f"   Found {len(locations)} locations")
-        for loc in locations[:3]:  # Show first 3
+        for loc in locations[:3]:
             print(f"   - {loc.get('name')} (ID: {loc.get('id')})")
         print()
 
-        # Example 4: List users
+        # 4. Users
         print("4. Listing users...")
         users = await client.list_users(max_results=10)
         print(f"   Found {len(users)} users")
-        for user in users[:3]:  # Show first 3
+        for user in users[:3]:
             print(f"   - {user.get('displayName')} ({user.get('emails', [None])[0]})")
         print()
 
-        # Example 5: Search for a user (if you have a test email)
-        # Uncomment and modify the email below to test
-        # print("5. Searching for user by email...")
-        # user = await client.get_user_by_email("user@example.com")
-        # if user:
-        #     print(f"   Found: {user.get('displayName')}")
-        # else:
-        #     print("   User not found")
-        # print()
-
-        # Example 6: List call queues
-        print("6. Listing call queues...")
+        # 5. Call queues
+        print("5. Listing call queues...")
         queues = await client.list_call_queues(max_results=10)
         print(f"   Found {len(queues)} call queues")
-        for queue in queues[:3]:  # Show first 3
+        for queue in queues[:3]:
             print(f"   - {queue.get('name')} (ID: {queue.get('id')})")
         print()
 
-        # Example 7: List auto attendants
-        print("7. Listing auto attendants...")
+        # 6. Auto attendants
+        print("6. Listing auto attendants...")
         auto_attendants = await client.list_auto_attendants(max_results=10)
         print(f"   Found {len(auto_attendants)} auto attendants")
-        for aa in auto_attendants[:3]:  # Show first 3
+        for aa in auto_attendants[:3]:
             print(f"   - {aa.get('name')} (ID: {aa.get('id')})")
         print()
 
-        print("=== Examples completed successfully! ===")
-
-    except Exception as e:
-        print(f"Error: {e}")
-        sys.exit(1)
+        print("=== Examples completed successfully ===")
+        return 0
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    # Guard: refuse to run without a token rather than failing mid-flight.
+    # (The config module reads .env from the *project root* — resolved from
+    # the installed package's location, not the working directory. The
+    # existence check below assumes you run this script from the repo root,
+    # as the docstring above instructs.)
+    if not os.environ.get("WEBEX_ACCESS_TOKEN") and not os.path.exists(".env"):
+        print(
+            "WEBEX_ACCESS_TOKEN is not set (and no .env file found).\n"
+            "This example calls the real Webex API and needs a real token:\n"
+            "    export WEBEX_ACCESS_TOKEN=your_token_here\n"
+            "Get one at https://developer.webex.com (profile avatar -> "
+            "Personal Access Tokens).",
+            file=sys.stderr,
+        )
+        sys.exit(2)
 
+    try:
+        sys.exit(asyncio.run(main()))
+    except WebexApiError as e:
+        print(f"Webex API error: {e}", file=sys.stderr)
+        sys.exit(1)

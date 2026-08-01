@@ -49,3 +49,24 @@ def test_http_settings_overridable(monkeypatch):
     settings = config.get_settings()
     assert settings.webex_max_retries == 7
     assert settings.webex_request_timeout == 12.5
+
+
+def test_values_load_from_dotenv_file(monkeypatch, tmp_path):
+    """A dotenv file supplies values when the env var is absent."""
+    monkeypatch.delenv("WEBEX_ACCESS_TOKEN", raising=False)
+    env_file = tmp_path / "dotenv-fixture.txt"  # dotenv format, fake values
+    env_file.write_text(
+        "WEBEX_ACCESS_TOKEN=file-token\nWEBEX_MAX_RETRIES=9\n"
+    )
+    settings = config.Settings(_env_file=str(env_file))
+    assert settings.webex_access_token == "file-token"
+    assert settings.webex_max_retries == 9
+
+
+def test_environment_beats_dotenv_file(monkeypatch, tmp_path):
+    """The documented precedence: process env vars beat the dotenv file."""
+    env_file = tmp_path / "dotenv-fixture.txt"
+    env_file.write_text("WEBEX_ACCESS_TOKEN=file-token\n")
+    monkeypatch.setenv("WEBEX_ACCESS_TOKEN", "env-token")
+    settings = config.Settings(_env_file=str(env_file))
+    assert settings.webex_access_token == "env-token"
