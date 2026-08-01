@@ -1561,20 +1561,32 @@ async def _get_tool_schemas() -> dict[str, dict[str, Any]]:
 def _coerce_arguments(
     schema: dict[str, Any], arguments: dict[str, Any]
 ) -> dict[str, Any]:
-    """Best-effort coercion of string scalars to their declared schema type.
+    """Best-effort coercion of argument values to their declared schema type.
 
-    Real LLM clients occasionally send numbers/booleans as strings; the
-    low-level MCP server performs no schema validation, so mismatches would
-    otherwise surface as cryptic TypeErrors deep in the client layer. Values
-    that cannot be coerced are left untouched for the tool to report.
+    Real LLM clients occasionally send numbers/booleans as strings, numbers
+    where strings are declared, or JSON-encoded text where an array/object is
+    declared; the low-level MCP server performs no schema validation, so
+    mismatches would otherwise surface as cryptic TypeErrors deep in the
+    client layer. Values that cannot be coerced are left untouched for
+    :func:`_check_argument_types` to report.
     """
     props = schema.get("properties", {})
     coerced = dict(arguments)
     for key, value in arguments.items():
         prop = props.get(key)
-        if not isinstance(prop, dict) or not isinstance(value, str):
+        if not isinstance(prop, dict):
             continue
         declared = prop.get("type")
+        if (
+            declared == "string"
+            and isinstance(value, (int, float))
+            and not isinstance(value, bool)
+        ):
+            # e.g. an extension sent as the number 1001.
+            coerced[key] = str(value)
+            continue
+        if not isinstance(value, str):
+            continue
         text = value.strip()
         try:
             if declared == "integer":
@@ -1583,9 +1595,58 @@ def _coerce_arguments(
                 coerced[key] = float(text)
             elif declared == "boolean" and text.lower() in ("true", "false"):
                 coerced[key] = text.lower() == "true"
+            elif declared in ("array", "object"):
+                parsed = json.loads(text)
+                if (declared == "array" and isinstance(parsed, list)) or (
+                    declared == "object" and isinstance(parsed, dict)
+                ):
+                    coerced[key] = parsed
         except ValueError:
             pass
     return coerced
+
+
+def _type_matches(declared: str, value: Any) -> bool:
+    """True when ``value`` satisfies the declared JSON-Schema type."""
+    if declared == "string":
+        return isinstance(value, str)
+    if declared == "integer":
+        # JSON Schema counts 5.0 as an integer; bool is not a number.
+        return (isinstance(value, int) and not isinstance(value, bool)) or (
+            isinstance(value, float) and value.is_integer()
+        )
+    if declared == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if declared == "boolean":
+        return isinstance(value, bool)
+    if declared == "array":
+        return isinstance(value, list)
+    if declared == "object":
+        return isinstance(value, dict)
+    return True  # unknown/unspecified declarations are not validated
+
+
+def _check_argument_types(
+    schema: dict[str, Any], arguments: dict[str, Any]
+) -> list[str]:
+    """Return human-readable descriptions of type-mismatched arguments.
+
+    Runs after :func:`_coerce_arguments`, so anything still mismatched could
+    not be coerced and would only fail later with a cryptic error deep inside
+    the client layer. ``None`` values are treated as "not provided".
+    """
+    props = schema.get("properties", {})
+    problems = []
+    for key, value in arguments.items():
+        prop = props.get(key)
+        if value is None or not isinstance(prop, dict):
+            continue
+        declared = prop.get("type")
+        if isinstance(declared, str) and not _type_matches(declared, value):
+            problems.append(
+                f"{key} (expected {declared}, got {type(value).__name__})"
+            )
+    return problems
 
 
 async def call_tool(
@@ -1615,6 +1676,18 @@ async def call_tool(
                 is_error=True,
             )
         arguments = _coerce_arguments(schema, arguments)
+        mistyped = _check_argument_types(schema, arguments)
+        if mistyped:
+            return CallToolResult(
+                content=[TextContent(
+                    type="text",
+                    text=(
+                        f"Invalid arguments for {name}: wrong type for "
+                        f"argument(s): {'; '.join(mistyped)}"
+                    ),
+                )],
+                is_error=True,
+            )
 
     try:
         client = get_client()

@@ -6,6 +6,8 @@ import binascii
 import logging
 import random
 import urllib.parse
+from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import Any
 
 import httpx
@@ -42,6 +44,11 @@ _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 # Page size cap enforced by the Webex APIs. Requests for more than this are
 # satisfied by following pagination ``Link`` headers.
 _WEBEX_PAGE_LIMIT = 100
+
+# The voicemail API has no per-message GET, so a single-message lookup scans
+# the mailbox list. Cap the scan so a pathological mailbox (or a mock that
+# paginates forever) cannot make the lookup unbounded.
+_VOICEMAIL_SEARCH_MAX_PAGES = 20
 
 
 class WebexApiError(Exception):
@@ -309,6 +316,41 @@ class WebexClient:
     # ------------------------------------------------------------------ #
     # Pagination helper
     # ------------------------------------------------------------------ #
+    async def _iter_item_pages(
+        self,
+        endpoint: str,
+        params: dict[str, Any] | None = None,
+        *,
+        page_size: int = _WEBEX_PAGE_LIMIT,
+        base_url: str | None = None,
+        items_key: str = "items",
+    ) -> "AsyncIterator[list[dict[str, Any]]]":
+        """Async-iterate a collection endpoint one page at a time.
+
+        Each yield is one page's item list. The first hop is host-relative;
+        subsequent hops follow the absolute ``rel="next"`` Link URL, which
+        already encodes its params. Every hop goes through ``_request_raw`` so
+        the retry/backoff machinery applies to all pages. Callers that stop
+        early simply break out — no further pages are fetched.
+        """
+        params = dict(params or {})
+        params["max"] = page_size
+
+        next_url: str | None = endpoint
+        next_params: dict[str, Any] | None = params
+
+        while next_url:
+            response = await self._request_raw(
+                "GET", next_url, params=next_params, base_url=base_url
+            )
+
+            body = response.json() if response.content else {}
+            yield body.get(items_key, []) if isinstance(body, dict) else []
+
+            next_link = response.links.get("next")
+            next_url = next_link.get("url") if next_link else None
+            next_params = None  # absolute Link URLs carry their own query
+
     async def _get_items(
         self,
         endpoint: str,
@@ -325,33 +367,20 @@ class WebexClient:
         are collected (or the data is exhausted). Pass ``max_results=0`` to
         fetch every available item.
         """
-        params = dict(params or {})
         unlimited = max_results in (0, None)
         page_size = _WEBEX_PAGE_LIMIT if unlimited else min(max_results, _WEBEX_PAGE_LIMIT)
-        params["max"] = page_size
 
         collected: list[dict[str, Any]] = []
-        # First hop is host-relative; subsequent hops use the absolute Link
-        # URL, which already encodes its params. Every hop goes through
-        # _request_raw so the retry/backoff machinery applies to all pages.
-        next_url: str | None = endpoint
-        next_params: dict[str, Any] | None = params
-
-        while next_url:
-            response = await self._request_raw(
-                "GET", next_url, params=next_params, base_url=base_url
+        async with aclosing(
+            self._iter_item_pages(
+                endpoint, params, page_size=page_size,
+                base_url=base_url, items_key=items_key,
             )
-
-            body = response.json() if response.content else {}
-            page_items = body.get(items_key, []) if isinstance(body, dict) else []
-            collected.extend(page_items)
-
-            if not unlimited and len(collected) >= max_results:
-                return collected[:max_results]
-
-            next_link = response.links.get("next")
-            next_url = next_link.get("url") if next_link else None
-            next_params = None  # absolute Link URLs carry their own query
+        ) as pages:
+            async for page_items in pages:
+                collected.extend(page_items)
+                if not unlimited and len(collected) >= max_results:
+                    return collected[:max_results]
 
         return collected
 
@@ -2026,15 +2055,33 @@ class WebexClient:
     async def get_voicemail_message(self, message_id: str) -> dict[str, Any]:
         """Get a specific voicemail message for the authenticated user.
 
-        The API has no per-message GET; the message list is filtered locally.
+        The API has no per-message GET; the message list is scanned page by
+        page, returning as soon as the id is found. The scan is capped at
+        ``_VOICEMAIL_SEARCH_MAX_PAGES`` pages so it stays bounded even for a
+        pathological mailbox.
         """
-        messages = await self._get_items("/telephony/voiceMessages", {}, max_results=0)
-        for message in messages:
-            if message.get("id") == message_id:
-                return message
+        pages_scanned = 0
+        capped = False
+        async with aclosing(
+            self._iter_item_pages("/telephony/voiceMessages")
+        ) as pages:
+            async for page_items in pages:
+                for message in page_items:
+                    if message.get("id") == message_id:
+                        return message
+                pages_scanned += 1
+                if pages_scanned >= _VOICEMAIL_SEARCH_MAX_PAGES:
+                    capped = True
+                    break
+        detail = (
+            f" (scan capped at {_VOICEMAIL_SEARCH_MAX_PAGES * _WEBEX_PAGE_LIMIT} "
+            "messages)"
+            if capped
+            else ""
+        )
         raise WebexApiError(
             f"Voicemail message {message_id} not found in the authenticated "
-            "user's mailbox",
+            f"user's mailbox{detail}",
             status_code=404,
         )
 

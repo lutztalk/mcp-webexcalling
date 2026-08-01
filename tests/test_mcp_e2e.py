@@ -409,6 +409,78 @@ def test_string_integer_arguments_are_coerced(mcp):
     assert not result.is_error, _result_text(result)[:300]
 
 
+def test_json_text_array_argument_is_coerced(mcp):
+    """A JSON-encoded array sent as a string must be accepted for an
+    array-typed parameter."""
+    result = mcp.call_tool(
+        "update_simultaneous_ring_settings",
+        {"person_id": "mock-id", "phone_numbers": '["+12125550100"]'},
+    )
+    assert not result.is_error, _result_text(result)[:300]
+
+
+# ------------------------------------------------------------------ #
+# Invalid-TYPE sweep: for every tool with a typed parameter, send a value
+# of the wrong type and require a clean, actionable MCP error.
+# ------------------------------------------------------------------ #
+_WRONG_TYPED_VALUES = {
+    # Chosen so none of them is coercible to the declared type.
+    "string": ["not", "a", "string"],
+    "integer": "not-a-number",
+    "number": "not-a-number",
+    "boolean": "maybe",
+    "array": "not json",
+    "object": "not json",
+}
+
+
+def _wrong_type_cases() -> list[tuple[str, str, str]]:
+    """(tool, field, declared_type) — one typed field per tool."""
+    cases = []
+    for tool in EXPECTED_TOOLS:
+        schema = tool.input_schema
+        props = schema.get("properties", {})
+        required = schema.get("required", [])
+        ordered = [*required, *[p for p in props if p not in required]]
+        for field in ordered:
+            declared = props.get(field, {}).get("type")
+            if isinstance(declared, str) and declared in _WRONG_TYPED_VALUES:
+                cases.append((tool.name, field, declared))
+                break
+    return cases
+
+
+_WRONG_TYPE_CASES = _wrong_type_cases()
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "field", "declared"),
+    _WRONG_TYPE_CASES,
+    ids=[f"{name}--{field}" for name, field, _ in _WRONG_TYPE_CASES],
+)
+def test_wrong_typed_argument_is_clean_error(mcp, tool_name, field, declared):
+    """A type-mismatched argument must produce is_error with a message that
+    names the argument and its expected type — never a crash, never a
+    cryptic TypeError from deep inside the client layer."""
+    args = synthesize_arguments(tool_name)
+    args[field] = _WRONG_TYPED_VALUES[declared]
+    result = mcp.call_tool(tool_name, args)
+    assert result.is_error, (
+        f"{tool_name} accepted {field}={args[field]!r} (declared {declared})"
+    )
+    text = _result_text(result)
+    assert field in text, f"{tool_name}: error should name {field!r}: {text[:300]}"
+    assert f"expected {declared}" in text, (
+        f"{tool_name}: error should state the expected type: {text[:300]}"
+    )
+
+
+def test_wrong_type_sweep_covers_most_tools():
+    """The sweep above must not silently degenerate (e.g. after a schema
+    refactor drops types). Almost every tool has at least one typed param."""
+    assert len(_WRONG_TYPE_CASES) >= 80, len(_WRONG_TYPE_CASES)
+
+
 def test_unknown_tool_is_clean_error(mcp):
     try:
         result = mcp.call_tool("no_such_tool", {})

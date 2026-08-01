@@ -148,6 +148,87 @@ async def test_pagination_respects_max_results():
     await client.aclose()
 
 
+# ------------------------------------------------------------------ #
+# Actionable error messages: status + API-provided message + hint
+# ------------------------------------------------------------------ #
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "hint_fragment"),
+    [
+        (401, "check your access token"),
+        (403, "admin access and required scopes"),
+        (404, "may not exist or be available for your organization"),
+    ],
+)
+async def test_status_error_message_has_status_api_message_and_hint(
+    status, hint_fragment
+):
+    """401/403/404 errors must carry all three actionable parts."""
+
+    def handler(request):
+        return httpx.Response(status, json={"message": "api says no"})
+
+    client = make_client(handler, max_retries=0)
+    with pytest.raises(WebexApiError) as exc:
+        await client._request("GET", "/people/p1")
+    text = str(exc.value)
+    assert f"HTTP {status}" in text  # the status code
+    assert "api says no" in text  # the API's own message
+    assert hint_fragment in text  # the actionable hint
+    assert "/people/p1" in text  # which call failed
+    assert exc.value.status_code == status
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_status_error_400_includes_request_url_and_params():
+    def handler(request):
+        return httpx.Response(400, json={"message": "bad startTime"})
+
+    client = make_client(handler, max_retries=0)
+    with pytest.raises(WebexApiError) as exc:
+        await client._request("GET", "/cdr_feed", params={"startTime": "nope"})
+    text = str(exc.value)
+    assert "HTTP 400" in text
+    assert "bad startTime" in text
+    assert "Request URL:" in text
+    assert "startTime=nope" in text
+    assert "Bad Request" in text
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_status_error_429_mentions_rate_limit():
+    def handler(request):
+        return httpx.Response(
+            429, headers={"Retry-After": "0"}, json={"message": "slow down"}
+        )
+
+    client = make_client(handler, max_retries=0)
+    with pytest.raises(WebexApiError) as exc:
+        await client._request("GET", "/people")
+    text = str(exc.value)
+    assert "HTTP 429" in text
+    assert "slow down" in text
+    assert "Rate limit exceeded" in text
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_status_error_with_non_json_body_still_actionable():
+    def handler(request):
+        return httpx.Response(401, text="<html>nope</html>")
+
+    client = make_client(handler, max_retries=0)
+    with pytest.raises(WebexApiError) as exc:
+        await client._request("GET", "/people/me")
+    text = str(exc.value)
+    assert "HTTP 401" in text
+    assert "<html>nope</html>" in text  # raw body is surfaced
+    assert "check your access token" in text
+    await client.aclose()
+
+
 @pytest.mark.asyncio
 async def test_204_returns_empty_dict():
     def handler(request):
@@ -396,6 +477,66 @@ async def test_user_call_statistics_scoped_to_person():
     stats = await client.get_user_call_statistics(hydra, "", "")
     assert stats["totalCalls"] == 1
     assert stats["totalSeconds"] == 120  # the other user's call is excluded
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_get_voicemail_message_early_exits_pagination():
+    """The per-message lookup must stop fetching pages once the id is found."""
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        next_url = str(request.url.copy_set_param("page", str(calls["n"] + 1)))
+        return httpx.Response(
+            200,
+            json={"items": [{"id": f"m{calls['n']}"}]},
+            headers={"Link": f'<{next_url}>; rel="next"'},
+        )
+
+    client = make_client(handler)
+    message = await client.get_voicemail_message("m2")
+    assert message["id"] == "m2"
+    assert calls["n"] == 2  # found on page 2; page 3 was never fetched
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_get_voicemail_message_not_found_raises_404():
+    def handler(request):
+        return httpx.Response(200, json={"items": [{"id": "other"}]})
+
+    client = make_client(handler)
+    with pytest.raises(WebexApiError) as exc:
+        await client.get_voicemail_message("missing")
+    assert exc.value.status_code == 404
+    assert "missing" in str(exc.value)
+    assert "capped" not in str(exc.value)  # mailbox was fully scanned
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_get_voicemail_message_scan_is_page_capped():
+    """A mailbox that paginates forever must not make the lookup unbounded."""
+    from mcp_webexcalling.webex_client import _VOICEMAIL_SEARCH_MAX_PAGES
+
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        next_url = str(request.url.copy_set_param("page", str(calls["n"] + 1)))
+        return httpx.Response(
+            200,
+            json={"items": [{"id": f"m{calls['n']}"}]},
+            headers={"Link": f'<{next_url}>; rel="next"'},  # always a next page
+        )
+
+    client = make_client(handler)
+    with pytest.raises(WebexApiError) as exc:
+        await client.get_voicemail_message("never-there")
+    assert calls["n"] == _VOICEMAIL_SEARCH_MAX_PAGES
+    assert exc.value.status_code == 404
+    assert "capped" in str(exc.value)
     await client.aclose()
 
 
