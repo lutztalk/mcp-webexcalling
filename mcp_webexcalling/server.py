@@ -282,11 +282,11 @@ async def list_tools() -> list[Tool]:
                     },
                     "start_time": {
                         "type": "string",
-                        "description": "Optional start time in ISO 8601 format (e.g., 2024-01-01T00:00:00Z)",
+                        "description": "Optional start time in ISO 8601 format (YYYY-MM-DDTHH:MM:SSZ). The CDR feed retains roughly the last 48 hours; defaults to 48 hours ago",
                     },
                     "end_time": {
                         "type": "string",
-                        "description": "Optional end time in ISO 8601 format (e.g., 2024-01-31T23:59:59Z)",
+                        "description": "Optional end time in ISO 8601 format (YYYY-MM-DDTHH:MM:SSZ); defaults to 5 minutes ago (the feed excludes the newest ~5 minutes)",
                     },
                     "max_results": {
                         "type": "integer",
@@ -582,11 +582,11 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "start_time": {
                         "type": "string",
-                        "description": "Start time in ISO 8601 format (e.g., 2024-01-01T00:00:00Z) - REQUIRED",
+                        "description": "Start time in ISO 8601 format (YYYY-MM-DDTHH:MM:SSZ), within the CDR feed's ~48-hour retention window - REQUIRED",
                     },
                     "end_time": {
                         "type": "string",
-                        "description": "End time in ISO 8601 format (e.g., 2024-01-31T23:59:59Z) - REQUIRED",
+                        "description": "End time in ISO 8601 format (YYYY-MM-DDTHH:MM:SSZ), no more than ~48 hours after the start and at least ~5 minutes in the past - REQUIRED",
                     },
                     "person_id": {
                         "type": "string",
@@ -613,11 +613,11 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "start_time": {
                         "type": "string",
-                        "description": "Start time in ISO 8601 format (e.g., 2024-01-01T00:00:00Z)",
+                        "description": "Start time in ISO 8601 format (YYYY-MM-DDTHH:MM:SSZ); statistics come from the CDR feed, which retains roughly the last 48 hours",
                     },
                     "end_time": {
                         "type": "string",
-                        "description": "End time in ISO 8601 format (e.g., 2024-01-31T23:59:59Z)",
+                        "description": "End time in ISO 8601 format (YYYY-MM-DDTHH:MM:SSZ); must be at least ~5 minutes in the past",
                     },
                     "location_id": {
                         "type": "string",
@@ -643,11 +643,11 @@ async def list_tools() -> list[Tool]:
                     },
                     "start_time": {
                         "type": "string",
-                        "description": "Start time in ISO 8601 format (e.g., 2024-01-01T00:00:00Z)",
+                        "description": "Start time in ISO 8601 format (YYYY-MM-DDTHH:MM:SSZ); statistics come from the CDR feed, which retains roughly the last 48 hours",
                     },
                     "end_time": {
                         "type": "string",
-                        "description": "End time in ISO 8601 format (e.g., 2024-01-31T23:59:59Z)",
+                        "description": "End time in ISO 8601 format (YYYY-MM-DDTHH:MM:SSZ); must be at least ~5 minutes in the past",
                     },
                 },
                 "required": ["location_id", "queue_id", "start_time", "end_time"],
@@ -1384,8 +1384,8 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "person_id": {"type": "string", "description": "User ID (optional)"},
                     "location_id": {"type": "string", "description": "Location ID (optional)"},
-                    "start_time": {"type": "string", "description": "Start time in ISO 8601 format (e.g., 2024-01-01T00:00:00Z)"},
-                    "end_time": {"type": "string", "description": "End time in ISO 8601 format (e.g., 2024-01-31T23:59:59Z)"},
+                    "start_time": {"type": "string", "description": "Start time in ISO 8601 format (YYYY-MM-DDTHH:MM:SSZ); statistics come from the CDR feed, which retains roughly the last 48 hours"},
+                    "end_time": {"type": "string", "description": "End time in ISO 8601 format (YYYY-MM-DDTHH:MM:SSZ); must be at least ~5 minutes in the past"},
                 },
                 "required": [],
             },

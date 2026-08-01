@@ -355,7 +355,7 @@ async def test_simultaneous_ring_uses_telephony_config_path():
 
     def handler(request):
         seen["calls"].append((request.method, request.url.path))
-        return httpx.Response(200, json={"enabled": True, "numbers": []})
+        return httpx.Response(200, json={"enabled": True, "phoneNumbers": []})
 
     client = make_client(handler)
     await client.update_simultaneous_ring_settings(
@@ -365,6 +365,82 @@ async def test_simultaneous_ring_uses_telephony_config_path():
     for _method, path in seen["calls"]:
         assert path.endswith("/telephony/config/people/p1/simultaneousRing")
         assert "/features/" not in path
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_ring_put_body_strips_read_only_and_uses_documented_keys():
+    """The modify simultaneousRing API accepts only enabled /
+    doNotRingIfOnCallEnabled / criteriasEnabled / phoneNumbers (Webex API
+    reference via wxc_sdk: SimRing.update() excludes the criteria list, which
+    is managed by the dedicated criteria endpoints). The merge must strip the
+    read-only criteria list and write numbers under the documented
+    ``phoneNumbers`` key — not the invented ``numbers`` key, which the real
+    API would silently ignore."""
+    import json
+
+    seen = {}
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={
+                "enabled": True,
+                "doNotRingIfOnCallEnabled": True,
+                "criteriasEnabled": True,
+                "phoneNumbers": [
+                    {"phoneNumber": "+19995550000", "answerConfirmationEnabled": True}
+                ],
+                "criteria": [{"id": "crit-1", "scheduleName": "workday"}],
+                "criterias": [{"id": "crit-1"}],
+            })
+        seen["put_body"] = json.loads(request.content)
+        return httpx.Response(200, json={})
+
+    client = make_client(handler)
+    await client.update_simultaneous_ring_settings(
+        "p1", enabled=False, phone_numbers=["+12125550100", "+12125550101"]
+    )
+    body = seen["put_body"]
+    # Read-only criteria list(s) never echoed back on PUT.
+    assert "criteria" not in body
+    assert "criterias" not in body
+    # Numbers land under the documented key in the documented shape.
+    assert body["phoneNumbers"] == [
+        {"phoneNumber": "+12125550100", "answerConfirmationEnabled": False},
+        {"phoneNumber": "+12125550101", "answerConfirmationEnabled": False},
+    ]
+    assert "numbers" not in body
+    # Writable settings from GET are preserved by the merge; enabled updated.
+    assert body["enabled"] is False
+    assert body["doNotRingIfOnCallEnabled"] is True
+    assert body["criteriasEnabled"] is True
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_ring_merge_keeps_existing_numbers_when_not_given():
+    """Updating only ``enabled`` must not clobber the configured numbers."""
+    import json
+
+    seen = {}
+    existing = [{"phoneNumber": "+19995550000", "answerConfirmationEnabled": True}]
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={
+                "enabled": False,
+                "phoneNumbers": existing,
+                "criteria": [{"id": "crit-1"}],
+            })
+        seen["put_body"] = json.loads(request.content)
+        return httpx.Response(200, json={})
+
+    client = make_client(handler)
+    await client.update_simultaneous_ring_settings("p1", enabled=True)
+    body = seen["put_body"]
+    assert body["enabled"] is True
+    assert body["phoneNumbers"] == existing
+    assert "criteria" not in body
     await client.aclose()
 
 

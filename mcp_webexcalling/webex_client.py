@@ -50,6 +50,15 @@ _WEBEX_PAGE_LIMIT = 100
 # paginates forever) cannot make the lookup unbounded.
 _VOICEMAIL_SEARCH_MAX_PAGES = 20
 
+# Read-only fields in the simultaneousRing GET body that the modify (PUT) API
+# does not accept: schedule criteria are managed via the dedicated
+# .../simultaneousRing/criteria endpoints. The documented key is ``criteria``;
+# ``criterias`` covers the idiosyncratic plural Webex uses in sibling keys
+# (``criteriasEnabled``) and older payloads. Verified against the Webex API
+# reference mirror in wxc_sdk (SimRing.update() excludes ``criteria``; the
+# generated Modify-Simultaneous-Ring request model has no criteria list).
+_SIM_RING_READ_ONLY_FIELDS = ("criteria", "criterias")
+
 
 class WebexApiError(Exception):
     """Raised when the Webex API returns an error response.
@@ -420,7 +429,9 @@ class WebexClient:
             if e.status_code == 401:
                 result["hint"] = (
                     "Token is invalid or expired. Personal access tokens expire "
-                    "after 12 hours; generate a new one or use a bot token."
+                    "after 12 hours; generate a new one, or use an OAuth "
+                    "integration/service app with admin scopes for long-lived "
+                    "access (bot tokens cannot use Calling admin APIs)."
                 )
             return result
         except Exception as e:  # network etc.
@@ -2682,22 +2693,33 @@ class WebexClient:
         """Update simultaneous ring settings.
 
         Merges into GET/PUT /telephony/config/people/{personId}/
-        simultaneousRing; numbers are written in the documented
-        ``{"phoneNumber": ..., "answerCallEnabled": ...}`` shape.
+        simultaneousRing. The read-only ``criteria`` list from the GET body is
+        stripped before the PUT (the modify API accepts only ``enabled``,
+        ``doNotRingIfOnCallEnabled``, ``criteriasEnabled`` and
+        ``phoneNumbers``); numbers are written in the documented
+        ``{"phoneNumber": ..., "answerConfirmationEnabled": ...}`` shape.
         """
         current = await self.get_simultaneous_ring_settings(person_id)
+        payload = {
+            key: value
+            for key, value in current.items()
+            if key not in _SIM_RING_READ_ONLY_FIELDS
+        }
 
         if enabled is not None:
-            current["enabled"] = enabled
+            payload["enabled"] = enabled
         if phone_numbers:
-            current["numbers"] = [
-                {"phoneNumber": number, "answerCallEnabled": True}
+            # Replace the ring list. ``answerConfirmationEnabled`` (press-1 to
+            # answer) stays off — the tool only takes bare numbers, and off is
+            # both the API default and the least surprising behaviour.
+            payload["phoneNumbers"] = [
+                {"phoneNumber": number, "answerConfirmationEnabled": False}
                 for number in phone_numbers
             ]
 
         return await self._request(
             "PUT",
             f"/telephony/config/people/{person_id}/simultaneousRing",
-            json_data=current,
+            json_data=payload,
         )
 

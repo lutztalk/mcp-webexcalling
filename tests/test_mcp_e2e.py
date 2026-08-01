@@ -516,3 +516,20 @@ def test_dispatch_and_registration_parity():
         f"registered-but-not-dispatched: {sorted(registered - dispatched)}; "
         f"dispatched-but-not-registered: {sorted(dispatched - registered)}"
     )
+
+
+def test_tool_registry_unique_and_count_pinned():
+    """Tool names must be unique — a duplicate registration would shadow one
+    branch in dispatch and double-advertise in tools/list, yet pass both the
+    set-based parity test above and the listing-vs-registry comparison (the
+    dupe appears identically on both sides). The total is also pinned so an
+    accidental add/drop forces a conscious update of the documented tool
+    count (README and docs/TOOLS.md document exactly 90 tools, matching the
+    registry)."""
+    names = list(EXPECTED_TOOL_NAMES)
+    dupes = sorted({n for n in names if names.count(n) > 1})
+    assert not dupes, f"duplicate tool registrations: {dupes}"
+    assert len(names) == 90, (
+        f"registered tool count changed to {len(names)} — update this pin "
+        "and the documented tool count together"
+    )
