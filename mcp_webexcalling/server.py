@@ -1,6 +1,7 @@
 """MCP Server for Webex Calling"""
 
 import asyncio
+import json
 import logging
 import sys
 from collections.abc import Sequence
@@ -50,7 +51,7 @@ def get_client() -> WebexClient:
     Raises ``ValueError`` with an actionable message when no token is
     configured; the caller turns that into a friendly tool response.
     """
-    global webex_client
+    global webex_client  # noqa: PLW0603 — deliberate lazy singleton
     if webex_client is None:
         # get_settings() raises ValueError when the token is missing, and
         # WebexClient validates it too — both surface as ValueError here.
@@ -64,7 +65,7 @@ def get_client() -> WebexClient:
 
 def reset_client():
     """Reset the cached client (useful for testing or reloading config)"""
-    global webex_client
+    global webex_client  # noqa: PLW0603 — reset hook for tests
     webex_client = None
 
 
@@ -1546,10 +1547,75 @@ async def list_tools() -> list[Tool]:
     ]
 
 
+_TOOL_SCHEMA_CACHE: dict[str, dict[str, Any]] = {}
+
+
+async def _get_tool_schemas() -> dict[str, dict[str, Any]]:
+    """Map of tool name -> inputSchema, built once from the registry."""
+    if not _TOOL_SCHEMA_CACHE:
+        for tool in await list_tools():
+            _TOOL_SCHEMA_CACHE[tool.name] = tool.input_schema
+    return _TOOL_SCHEMA_CACHE
+
+
+def _coerce_arguments(
+    schema: dict[str, Any], arguments: dict[str, Any]
+) -> dict[str, Any]:
+    """Best-effort coercion of string scalars to their declared schema type.
+
+    Real LLM clients occasionally send numbers/booleans as strings; the
+    low-level MCP server performs no schema validation, so mismatches would
+    otherwise surface as cryptic TypeErrors deep in the client layer. Values
+    that cannot be coerced are left untouched for the tool to report.
+    """
+    props = schema.get("properties", {})
+    coerced = dict(arguments)
+    for key, value in arguments.items():
+        prop = props.get(key)
+        if not isinstance(prop, dict) or not isinstance(value, str):
+            continue
+        declared = prop.get("type")
+        text = value.strip()
+        try:
+            if declared == "integer":
+                coerced[key] = int(text)
+            elif declared == "number":
+                coerced[key] = float(text)
+            elif declared == "boolean" and text.lower() in ("true", "false"):
+                coerced[key] = text.lower() == "true"
+        except ValueError:
+            pass
+    return coerced
+
+
 async def call_tool(
-    name: str, arguments: dict[str, Any]
+    name: str, arguments: dict[str, Any] | None
 ) -> "Sequence[TextContent] | CallToolResult":
     """Handle tool calls"""
+    # A tools/call may legally omit arguments entirely.
+    arguments = arguments or {}
+
+    # Validate required arguments against the tool's own inputSchema so a
+    # missing field yields an actionable error instead of a bare KeyError.
+    schema = (await _get_tool_schemas()).get(name)
+    if schema is not None:
+        missing = [
+            key for key in schema.get("required", [])
+            if arguments.get(key) is None
+        ]
+        if missing:
+            return CallToolResult(
+                content=[TextContent(
+                    type="text",
+                    text=(
+                        f"Invalid arguments for {name}: missing required "
+                        f"argument(s): {', '.join(missing)}"
+                    ),
+                )],
+                is_error=True,
+            )
+        arguments = _coerce_arguments(schema, arguments)
+
     try:
         client = get_client()
     except ValueError as e:
@@ -2279,7 +2345,7 @@ async def call_tool(
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "get_call_statistics_by_state":
-            state = arguments.get("state")
+            state = arguments["state"]
             start_time = arguments.get("start_time")
             end_time = arguments.get("end_time")
             direction = arguments.get("direction")
@@ -2298,13 +2364,14 @@ async def call_tool(
             return [TextContent(type="text", text=format_json(result))]
 
         elif name == "create_webhook":
-            name = arguments["name"]
+            webhook_name = arguments["name"]
             target_url = arguments["target_url"]
             resource = arguments["resource"]
             event = arguments["event"]
             secret = arguments.get("secret")
             result = await client.create_webhook(
-                name=name, target_url=target_url, resource=resource, event=event, secret=secret
+                name=webhook_name, target_url=target_url, resource=resource,
+                event=event, secret=secret,
             )
             return [TextContent(type="text", text=format_json(result))]
 
@@ -2315,11 +2382,12 @@ async def call_tool(
 
         elif name == "update_webhook":
             webhook_id = arguments["webhook_id"]
-            name = arguments.get("name")
+            webhook_name = arguments.get("name")
             target_url = arguments.get("target_url")
             secret = arguments.get("secret")
             result = await client.update_webhook(
-                webhook_id=webhook_id, name=name, target_url=target_url, secret=secret
+                webhook_id=webhook_id, name=webhook_name, target_url=target_url,
+                secret=secret,
             )
             return [TextContent(type="text", text=format_json(result))]
 
@@ -2403,8 +2471,6 @@ server.add_request_handler("tools/call", CallToolRequestParams, _on_call_tool)
 
 def format_json(data: Any) -> str:
     """Format data as JSON string"""
-    import json
-
     return json.dumps(data, indent=2, default=str)
 
 
@@ -2424,6 +2490,11 @@ async def main():
             await webex_client.aclose()
 
 
-if __name__ == "__main__":
+def cli() -> None:
+    """Synchronous console-script entry point (see [project.scripts])."""
     asyncio.run(main())
+
+
+if __name__ == "__main__":
+    cli()
 

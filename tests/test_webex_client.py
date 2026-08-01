@@ -217,3 +217,221 @@ async def test_test_connection_handles_bad_token():
     assert result["status_code"] == 401
     assert "hint" in result
     await client.aclose()
+
+
+# ------------------------------------------------------------------ #
+# API-contract regression tests: real endpoint paths and filters
+# ------------------------------------------------------------------ #
+@pytest.mark.asyncio
+async def test_queue_details_uses_location_scoped_path():
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.path
+        return httpx.Response(200, json={"id": "q1", "name": "Support"})
+
+    client = make_client(handler)
+    await client.get_call_queue_details("loc1", "q1")
+    assert seen["path"].endswith("/telephony/config/locations/loc1/queues/q1")
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_hunt_group_add_member_uses_agents_id_objects():
+    seen = {}
+
+    def handler(request):
+        seen.setdefault("paths", []).append((request.method, request.url.path))
+        if request.method == "GET":
+            return httpx.Response(200, json={
+                "id": "hg1", "name": "HG", "locationId": "loc1",
+                "agents": [{"id": "existing", "firstName": "A"}],
+            })
+        import json
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={})
+
+    client = make_client(handler)
+    await client.add_member_to_hunt_group("loc1", "hg1", "new-person")
+    assert any(
+        m == "PUT" and p.endswith("/telephony/config/locations/loc1/huntGroups/hg1")
+        for m, p in seen["paths"]
+    )
+    # Agents are {"id": ...} objects (no invented "members" field), and the
+    # read-only locationId is not echoed back.
+    assert seen["body"]["agents"] == [{"id": "existing"}, {"id": "new-person"}]
+    assert "members" not in seen["body"]
+    assert "locationId" not in seen["body"]
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_voicemail_messages_use_real_path():
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.path
+        return httpx.Response(200, json={"items": [{"id": "m1"}]})
+
+    client = make_client(handler)
+    result = await client.list_voicemail_messages(max_results=5)
+    assert seen["path"].endswith("/telephony/voiceMessages")
+    assert result == [{"id": "m1"}]
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_list_phone_numbers_sends_phoneNumber_filter():
+    seen = {}
+
+    def handler(request):
+        seen["params"] = dict(request.url.params)
+        return httpx.Response(200, json={"items": []})
+
+    client = make_client(handler)
+    await client.list_phone_numbers(number="+12125550100")
+    assert seen["params"]["phoneNumber"] == "+12125550100"
+    assert "number" not in seen["params"]
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_assign_license_uses_patch_licenses_users():
+    seen = {}
+
+    def handler(request):
+        import json
+        seen["method"] = request.method
+        seen["path"] = request.url.path
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={})
+
+    client = make_client(handler)
+    await client.assign_license_to_user("p1", "lic1")
+    assert seen["method"] == "PATCH"
+    assert seen["path"].endswith("/licenses/users")
+    assert seen["body"]["licenses"] == [{"operation": "add", "id": "lic1"}]
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_cdr_single_request_sends_full_params_and_resolves_location_name():
+    """The CDR call must send the full filter set on its one and only
+    attempt, with the location resolved to its NAME (not the raw ID)."""
+    seen = {"cdr_calls": 0}
+
+    def handler(request):
+        if request.url.path.endswith("/locations/loc-id-1"):
+            return httpx.Response(200, json={"id": "loc-id-1", "name": "HQ Office"})
+        if request.url.path.endswith("/cdr_feed"):
+            seen["cdr_calls"] += 1
+            seen["params"] = dict(request.url.params)
+            return httpx.Response(200, json={"items": []})
+        return httpx.Response(404, json={"message": "nope"})
+
+    client = make_client(handler)
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    start = (now - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    end = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    await client.get_call_detail_records(
+        start_time=start, end_time=end, location_id="loc-id-1"
+    )
+    assert seen["cdr_calls"] == 1  # no parameter-guessing loop
+    assert seen["params"]["locations"] == "HQ Office"
+    assert seen["params"]["startTime"] == start
+    assert seen["params"]["endTime"] == end
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_cdr_person_filter_matches_user_uuid_from_hydra_id():
+    """person_id (base64 Hydra ID) must match CDR records by 'User UUID'."""
+    import base64
+
+    uuid = "52f4c6cb-c169-4d57-8574-600b7b9de54f"
+    hydra = base64.b64encode(
+        f"ciscospark://us/PEOPLE/{uuid}".encode()
+    ).decode().rstrip("=")
+
+    def handler(request):
+        if request.url.path.endswith("/cdr_feed"):
+            return httpx.Response(200, json={"items": [
+                {"User UUID": uuid.upper(), "Duration": "30"},
+                {"User UUID": "someone-else", "Duration": "60"},
+            ]})
+        return httpx.Response(404)
+
+    client = make_client(handler)
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    records = await client.get_call_detail_records(
+        start_time=(now - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+        end_time=(now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+        person_id=hydra,
+    )
+    assert len(records) == 1
+    assert records[0]["User UUID"] == uuid.upper()
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_user_call_statistics_scoped_to_person():
+    """get_user_call_statistics must actually filter by the person."""
+    uuid = "52f4c6cb-c169-4d57-8574-600b7b9de54f"
+    import base64
+    hydra = base64.b64encode(
+        f"ciscospark://us/PEOPLE/{uuid}".encode()
+    ).decode().rstrip("=")
+
+    def handler(request):
+        if request.url.path.endswith("/cdr_feed"):
+            return httpx.Response(200, json={"items": [
+                {"User UUID": uuid, "Duration": "120"},
+                {"User UUID": "other-user", "Duration": "999"},
+            ]})
+        return httpx.Response(404)
+
+    client = make_client(handler)
+    stats = await client.get_user_call_statistics(hydra, "", "")
+    assert stats["totalCalls"] == 1
+    assert stats["totalSeconds"] == 120  # the other user's call is excluded
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_get_items_retries_transient_errors_per_hop():
+    """Paginated GETs must go through the retry machinery."""
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "0"}, json={})
+        return httpx.Response(200, json={"items": [{"id": "1"}]})
+
+    client = make_client(handler, max_retries=2)
+    items = await client._get_items("/locations", {}, max_results=10)
+    assert items == [{"id": "1"}]
+    assert calls["n"] == 2  # one 429 retried, then success
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_download_recording_follows_metadata_link():
+    def handler(request):
+        if request.url.path.endswith("/convergedRecordings/r1"):
+            return httpx.Response(200, json={
+                "id": "r1",
+                "temporaryDirectDownloadLinks": {
+                    "audioDownloadLink": "https://testserver/download/r1.mp3",
+                },
+            })
+        if request.url.path.endswith("/download/r1.mp3"):
+            return httpx.Response(200, content=b"AUDIOBYTES")
+        return httpx.Response(404)
+
+    client = make_client(handler)
+    data = await client.download_call_recording("r1")
+    assert data == b"AUDIOBYTES"
+    await client.aclose()

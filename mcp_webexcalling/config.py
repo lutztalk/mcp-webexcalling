@@ -79,7 +79,7 @@ def get_settings(require_token: bool = True) -> Settings:
     Raises:
         ValueError: If ``require_token`` is True and no token is configured.
     """
-    global _cached_settings
+    global _cached_settings  # noqa: PLW0603 — deliberate lazy singleton
     if _cached_settings is None:
         # Settings() never raises for a missing token now (the field has a
         # default of ""), so any error here is a genuine configuration problem.
@@ -99,5 +99,5 @@ def get_settings(require_token: bool = True) -> Settings:
 
 def reset_settings_cache() -> None:
     """Clear the cached settings (useful for tests or config reloads)."""
-    global _cached_settings
+    global _cached_settings  # noqa: PLW0603 — reset hook for tests
     _cached_settings = None

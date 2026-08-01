@@ -380,7 +380,8 @@ def test_every_tool_callable_with_valid_args(mcp, tool_name):
 )
 def test_missing_required_args_is_clean_error(mcp, tool_name):
     """Calling with no arguments must yield a clean MCP-level error, not a
-    dead server: either a protocol error or a result flagged is_error."""
+    dead server: either a protocol error or a result flagged is_error with an
+    actionable message naming the missing argument(s)."""
     try:
         result = mcp.call_tool(tool_name, {})
     except MCPError:
@@ -389,7 +390,23 @@ def test_missing_required_args_is_clean_error(mcp, tool_name):
         f"{tool_name} with missing args should be an error, got: "
         f"{_result_text(result)[:300]}"
     )
-    assert result.content and _result_text(result).strip()
+    text = _result_text(result)
+    assert text.strip()
+    assert "missing required" in text.lower(), (
+        f"{tool_name}: error message should say which arguments are missing, "
+        f"got: {text[:300]}"
+    )
+    first_required = TOOLS_BY_NAME[tool_name].input_schema["required"][0]
+    assert first_required in text, (
+        f"{tool_name}: error message should name {first_required!r}, got: {text[:300]}"
+    )
+
+
+def test_string_integer_arguments_are_coerced(mcp):
+    """LLM clients sometimes send numbers as strings; the dispatch must
+    coerce them per the schema instead of failing with a TypeError."""
+    result = mcp.call_tool("list_locations", {"max_results": "5"})
+    assert not result.is_error, _result_text(result)[:300]
 
 
 def test_unknown_tool_is_clean_error(mcp):
