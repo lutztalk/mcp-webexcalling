@@ -3,14 +3,22 @@
 import asyncio
 import logging
 import sys
-from typing import Any, Sequence, Optional
+from collections.abc import Sequence
+from typing import Any
+
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
-from mcp.types import Tool, TextContent
+from mcp.types import (
+    CallToolRequestParams,
+    CallToolResult,
+    ListToolsResult,
+    PaginatedRequestParams,
+    TextContent,
+    Tool,
+)
 
+from .config import find_env_file, get_settings
 from .webex_client import WebexClient
-from .config import get_settings, find_env_file
-
 
 logger = logging.getLogger("mcp_webexcalling")
 
@@ -33,7 +41,7 @@ def _configure_logging() -> None:
 
 # Initialize the MCP server
 server = Server("webex-calling")
-webex_client: Optional[WebexClient] = None
+webex_client: WebexClient | None = None
 
 
 def get_client() -> WebexClient:
@@ -60,7 +68,6 @@ def reset_client():
     webex_client = None
 
 
-@server.list_tools()
 async def list_tools() -> list[Tool]:
     """List all available tools"""
     return [
@@ -1457,21 +1464,25 @@ async def list_tools() -> list[Tool]:
     ]
 
 
-@server.call_tool()
-async def call_tool(name: str, arguments: dict[str, Any]) -> Sequence[TextContent]:
+async def call_tool(
+    name: str, arguments: dict[str, Any]
+) -> "Sequence[TextContent] | CallToolResult":
     """Handle tool calls"""
     try:
         client = get_client()
     except ValueError as e:
         # Token not found - provide helpful error message
-        return [TextContent(
-            type="text",
-            text=f"Configuration error: {str(e)}\n\n"
-                 f"Please ensure WEBEX_ACCESS_TOKEN is set in:\n"
-                 f"1. The .env file at: {find_env_file()}\n"
-                 f"2. Or as an environment variable: WEBEX_ACCESS_TOKEN\n\n"
-                 f"If using Claude Desktop, check your claude_desktop_config.json file."
-        )]
+        return CallToolResult(
+            content=[TextContent(
+                type="text",
+                text=f"Configuration error: {e!s}\n\n"
+                     f"Please ensure WEBEX_ACCESS_TOKEN is set in:\n"
+                     f"1. The .env file at: {find_env_file()}\n"
+                     f"2. Or as an environment variable: WEBEX_ACCESS_TOKEN\n\n"
+                     f"If using Claude Desktop, check your claude_desktop_config.json file."
+            )],
+            is_error=True,
+        )
 
     try:
         if name == "test_connection":
@@ -2221,11 +2232,36 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> Sequence[TextConten
             return [TextContent(type="text", text=format_json(result))]
 
         else:
-            return [TextContent(type="text", text=f"Unknown tool: {name}")]
+            return CallToolResult(
+                content=[TextContent(type="text", text=f"Unknown tool: {name}")],
+                is_error=True,
+            )
 
     except Exception as e:
-        error_msg = f"Error calling {name}: {str(e)}"
-        return [TextContent(type="text", text=error_msg)]
+        error_msg = f"Error calling {name}: {e!s}"
+        return CallToolResult(
+            content=[TextContent(type="text", text=error_msg)],
+            is_error=True,
+        )
+
+
+async def _on_list_tools(
+    _ctx: Any, _params: "PaginatedRequestParams | None"
+) -> ListToolsResult:
+    """mcp>=2.0 request handler adapter for tools/list."""
+    return ListToolsResult(tools=await list_tools())
+
+
+async def _on_call_tool(_ctx: Any, params: CallToolRequestParams) -> CallToolResult:
+    """mcp>=2.0 request handler adapter for tools/call."""
+    result = await call_tool(params.name, params.arguments or {})
+    if isinstance(result, CallToolResult):
+        return result
+    return CallToolResult(content=list(result))
+
+
+server.add_request_handler("tools/list", PaginatedRequestParams, _on_list_tools)
+server.add_request_handler("tools/call", CallToolRequestParams, _on_call_tool)
 
 
 def format_json(data: Any) -> str:

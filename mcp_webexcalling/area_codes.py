@@ -195,8 +195,6 @@ STATE_NORMALIZATION = {
     "colorado": "Colorado",
     "mn": "Minnesota",
     "minnesota": "Minnesota",
-    "sc": "South Carolina",
-    "south carolina": "South Carolina",
     "al": "Alabama",
     "alabama": "Alabama",
     "la": "Louisiana",
@@ -259,20 +257,20 @@ STATE_NORMALIZATION = {
 def normalize_state_name(state_input: str) -> str:
     """Normalize state name input to standard format"""
     state_lower = state_input.lower().strip()
-    
+
     # Check normalization map first
     if state_lower in STATE_NORMALIZATION:
         return STATE_NORMALIZATION[state_lower]
-    
+
     # Check if it's already a valid state name
     if state_input in STATE_TO_AREA_CODES:
         return state_input
-    
+
     # Try title case
     state_title = state_input.title()
     if state_title in STATE_TO_AREA_CODES:
         return state_title
-    
+
     return None
 
 
@@ -288,17 +286,17 @@ def extract_area_code(phone_number: str) -> str:
     """Extract area code from a phone number string (handles E.164 format)"""
     if not phone_number:
         return None
-    
+
     # Convert to string and remove whitespace
     cleaned = str(phone_number).strip()
-    
+
     if not cleaned:
         return None
-    
+
     # Handle E.164 format: +1XXXXXXXXXX or +1-XXX-XXX-XXXX
     # Remove common formatting characters
     cleaned = cleaned.replace("-", "").replace("(", "").replace(")", "").replace(".", "").replace(" ", "").strip()
-    
+
     # Handle E.164 format with +1 prefix
     if cleaned.startswith("+1"):
         cleaned = cleaned[2:]  # Remove "+1"
@@ -313,12 +311,12 @@ def extract_area_code(phone_number: str) -> str:
         else:
             # Not a US number format
             return None
-    
+
     # At this point, cleaned should be 10 digits for US numbers
     # Extract first 3 digits as area code
     if len(cleaned) >= 3 and cleaned[:3].isdigit():
         return cleaned[:3]
-    
+
     return None
 
 
@@ -327,10 +325,10 @@ def is_number_from_state(phone_number: str, state: str) -> bool:
     area_code = extract_area_code(phone_number)
     if not area_code:
         return False
-    
+
     normalized_state = normalize_state_name(state)
     if not normalized_state:
         return False
-    
+
     return area_code in STATE_TO_AREA_CODES.get(normalized_state, [])
 

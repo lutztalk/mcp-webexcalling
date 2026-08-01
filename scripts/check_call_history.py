@@ -1,53 +1,57 @@
 #!/usr/bin/env python3
-"""
-Test script for Webex Calling API - Call Detail Records
-Copy and paste this into your terminal to test the call history endpoint
+"""LIVE-API DIAGNOSTIC: requires a real WEBEX_ACCESS_TOKEN and sends requests
+to webexapis.com — never run in tests/CI.
+
+Manual check of the Webex Calling detailed call history (CDR) endpoint.
+Run directly: ``python scripts/check_call_history.py``
 """
 
 import asyncio
 import os
 import sys
 from datetime import datetime, timedelta
+
 from mcp_webexcalling.webex_client import WebexClient
 
-async def test_call_detail_records():
+
+async def check_call_detail_records():
     """Test the call detail records endpoint"""
-    
+
     # Get access token from environment
     access_token = os.getenv("WEBEX_ACCESS_TOKEN")
     if not access_token:
         print("❌ ERROR: WEBEX_ACCESS_TOKEN environment variable not set")
         print("   Set it with: export WEBEX_ACCESS_TOKEN='your_token_here'")
         return False
-    
+
     # Initialize client
     print("🔧 Initializing Webex Client...")
     client = WebexClient(access_token=access_token)
-    
+
     # Calculate date range
     # IMPORTANT: API requires dates to be between 5 minutes ago and 48 hours ago
     from datetime import timezone
     now = datetime.now(timezone.utc)
-    
+
     # Use a range within the last 24 hours (well within the 48 hour limit)
     # End time: 1 hour ago (more than 5 minutes)
     end_time = now - timedelta(hours=1)
     # Start time: 24 hours ago (within 48 hour limit)
     start_time = now - timedelta(hours=24)
-    
+
     # Format as ISO 8601 with milliseconds (API requires this format)
     start_time_str = start_time.strftime("%Y-%m-%dT%H:%M:%S.000Z")
     end_time_str = end_time.strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    
-    print(f"\n📅 Testing Call Detail Records API")
-    print(f"   ⚠️  Note: API requires dates between 5 minutes and 48 hours ago")
+
+    print("\n📅 Testing Call Detail Records API")
+    print("   ⚠️  Note: API requires dates between 5 minutes and 48 hours ago")
     print(f"   Start Time: {start_time_str} (24 hours ago)")
     print(f"   End Time: {end_time_str} (1 hour ago)")
-    print(f"   Base URL: https://analytics.webexapis.com/v1")
-    print(f"   Endpoint: /cdr_feed")
-    print(f"   Full URL: https://analytics.webexapis.com/v1/cdr_feed")
+    print("   Base URL: https://analytics.webexapis.com/v1")
+    print("   Endpoint: /cdr_feed")
+    print("   Full URL: https://analytics.webexapis.com/v1/cdr_feed")
     print()
-    
+
     try:
         # Test 1: Get call detail records
         print("🔍 Test 1: Retrieving call detail records...")
@@ -56,15 +60,15 @@ async def test_call_detail_records():
             end_time=end_time_str,
             max_results=10
         )
-        
+
         print(f"✅ SUCCESS! Retrieved {len(records)} call records")
-        
+
         if records:
-            print(f"\n📊 Call Records Summary:")
+            print("\n📊 Call Records Summary:")
             print(f"   Total calls retrieved: {len(records)}")
-            print(f"\n📞 Sample Call Records (showing first 5):")
+            print("\n📞 Sample Call Records (showing first 5):")
             print()
-            
+
             # Show first 5 records
             for i, call in enumerate(records[:5], 1):
                 # Use the actual field names from the API response
@@ -77,14 +81,14 @@ async def test_call_detail_records():
                 call_type = call.get('Call type', 'N/A')
                 calling_line_id = call.get('Calling line ID', 'N/A')
                 called_line_id = call.get('Called line ID', 'N/A')
-                
+
                 # Format duration
                 duration_str = f"{duration} seconds"
                 if duration > 0:
                     minutes = duration // 60
                     seconds = duration % 60
                     duration_str = f"{minutes}m {seconds}s ({duration}s total)"
-                
+
                 print(f"   Call #{i}:")
                 print(f"      Call ID: {call_id}")
                 print(f"      Direction: {direction}")
@@ -99,28 +103,28 @@ async def test_call_detail_records():
                 print()
         else:
             print("   ⚠️  No call records found in the specified time range")
-        
+
         # Test 2: Get call statistics
-        print(f"\n🔍 Test 2: Calculating call statistics...")
+        print("\n🔍 Test 2: Calculating call statistics...")
         call_stats = await client.get_call_statistics_from_cdr(
             start_time=start_time_str,
             end_time=end_time_str
         )
-        
-        print(f"✅ Call Statistics Calculation Complete!")
+
+        print("✅ Call Statistics Calculation Complete!")
         print(f"   Total Minutes: {call_stats.get('totalMinutes', 0)}")
         print(f"   Total Calls: {call_stats.get('totalCalls', 0)}")
         print(f"   Total Seconds: {call_stats.get('totalSeconds', 0)}")
-        
+
         return True
-        
+
     except ValueError as e:
-        print(f"❌ VALIDATION ERROR: {str(e)}")
+        print(f"❌ VALIDATION ERROR: {e!s}")
         return False
     except Exception as e:
         error_msg = str(e)
         print(f"❌ ERROR: {error_msg}")
-        
+
         # Provide helpful troubleshooting
         if "403" in error_msg or "Forbidden" in error_msg:
             print("\n💡 TROUBLESHOOTING:")
@@ -138,7 +142,7 @@ async def test_call_detail_records():
             print("   1. The endpoint may not be available for your organization")
             print("   2. Check if your organization has Webex Calling enabled")
             print("   3. Verify you're using the correct API base URL")
-        
+
         return False
 
 async def main():
@@ -147,9 +151,9 @@ async def main():
     print("Webex Calling API - Call Detail Records Test")
     print("=" * 60)
     print()
-    
-    success = await test_call_detail_records()
-    
+
+    success = await check_call_detail_records()
+
     print()
     print("=" * 60)
     if success:
@@ -157,7 +161,7 @@ async def main():
     else:
         print("❌ TESTS FAILED - See error messages above")
     print("=" * 60)
-    
+
     return 0 if success else 1
 
 if __name__ == "__main__":

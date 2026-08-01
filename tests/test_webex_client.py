@@ -6,7 +6,7 @@ These use httpx.MockTransport so no network access is required.
 import httpx
 import pytest
 
-from mcp_webexcalling.webex_client import WebexClient, WebexApiError
+from mcp_webexcalling.webex_client import WebexApiError, WebexClient
 
 
 def make_client(handler, **kwargs):
@@ -114,7 +114,7 @@ async def test_network_error_retried_then_raised():
 @pytest.mark.asyncio
 async def test_pagination_follows_link_header():
     def handler(request):
-        page = request.url.params.get("page", "1")
+        request.url.params.get("page", "1")
         if "page" not in request.url.params and "cursor" not in str(request.url):
             # first page
             next_url = str(request.url.copy_set_param("page", "2"))

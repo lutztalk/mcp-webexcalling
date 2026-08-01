@@ -13,7 +13,6 @@ are always honoured.
 """
 
 from pathlib import Path
-from typing import Optional
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -61,7 +60,7 @@ class Settings(BaseSettings):
 
 
 # Cache the resolved settings so we don't re-read the .env file repeatedly.
-_cached_settings: Optional[Settings] = None
+_cached_settings: Settings | None = None
 
 
 def get_settings(require_token: bool = True) -> Settings:

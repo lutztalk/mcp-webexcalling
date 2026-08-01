@@ -3,28 +3,69 @@ name = "mcp-webexcalling"
 version = "0.1.0"
 description = "MCP server for interacting with Webex Calling APIs"
 readme = "README.md"
-requires-python = ">=3.9"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+keywords = ["mcp", "webex", "webex-calling", "telephony", "model-context-protocol"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Communications :: Telephony",
+]
 dependencies = [
-    "mcp>=1.0.0",
+    "mcp>=2.0.0,<3",
     "httpx>=0.27.0",
     "python-dotenv>=1.0.0",
     "pydantic>=2.0.0",
     "pydantic-settings>=2.0.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/lutztalk/mcp-webexcalling"
+Issues = "https://github.com/lutztalk/mcp-webexcalling/issues"
+
+[project.scripts]
+mcp-webexcalling = "mcp_webexcalling.server:cli"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0.0",
     "pytest-asyncio>=0.21.0",
+    "jsonschema>=4.0.0",
     "black>=23.0.0",
-    "ruff>=0.1.0",
+    "ruff>=0.16,<0.17",
 ]
 
 [build-system]
 requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
+[tool.setuptools.packages.find]
+include = ["mcp_webexcalling*"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = [
+    "E4", "E7", "E9", "W",  # pycodestyle
+    "F",                     # pyflakes
+    "I",                     # isort
+    "UP",                    # pyupgrade
+    "B",                     # bugbear
+    "ASYNC",                 # async pitfalls
+    "SIM",                   # simplify
+    "PIE",                   # misc lints
+    "DTZ",                   # naive-datetime misuse
+    "PLE", "PLW", "PLR1730", # pylint errors/warnings + min/max
+    "RUF",                   # ruff-native rules
+]
 

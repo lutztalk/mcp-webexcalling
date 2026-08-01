@@ -6,14 +6,12 @@ directly using the WebexClient.
 
 import asyncio
 import sys
-import os
 from pathlib import Path
 
 # Add parent directory to path to import mcp_webexcalling
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from mcp_webexcalling.webex_client import WebexClient
-from mcp_webexcalling.config import get_settings
 
 
 async def main():
