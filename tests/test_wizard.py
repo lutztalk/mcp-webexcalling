@@ -3,6 +3,7 @@
 No browser opens, no prompt blocks, and no request leaves the machine.
 """
 
+import os
 import time
 
 import pytest
@@ -259,5 +260,11 @@ def test_print_config_emits_an_absolute_command_and_no_token():
     assert "webex-calling" in console.text
     assert "secret-token" not in console.text
     assert "claude mcp add" in console.text
-    # The command must be an absolute path: desktop clients do not inherit PATH.
-    assert "/" in console.text.split('"command": "')[1].split('"')[0]
+
+    # The command must be an absolute path: desktop clients are launched by
+    # the window manager and do not inherit a shell PATH. Checked with
+    # os.path.isabs rather than looking for a separator, so this holds on
+    # Windows too, where absolute paths look like C:\\...\\python.exe.
+    command = wizard._server_command()[0]
+    assert os.path.isabs(command), f"not an absolute path: {command}"
+    assert command.replace("\\", "\\\\") in console.text
