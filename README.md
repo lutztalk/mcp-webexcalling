@@ -11,10 +11,10 @@ can query and manage your Webex Calling organization in natural language:
 - *"Get call statistics for the last 24 hours"*
 
 The server talks to the official Webex REST APIs with your access token. It is
-a thin, honest layer over those APIs: every tool maps to documented Webex
+a thin layer over those APIs: every tool maps to documented Webex
 endpoints, and where the public API has limits (see
 [API limitations](#webex-api-limitations-worth-knowing)), the docs and the tool
-descriptions say so instead of pretending otherwise.
+descriptions say so.
 
 ## Quickstart
 
