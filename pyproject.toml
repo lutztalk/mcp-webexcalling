@@ -1,6 +1,6 @@
 [project]
 name = "mcp-webexcalling"
-version = "0.1.0"
+version = "0.2.0"
 description = "MCP server for interacting with Webex Calling APIs"
 readme = "README.md"
 license = {text = "MIT"}
@@ -31,6 +31,10 @@ Issues = "https://github.com/lutztalk/mcp-webexcalling/issues"
 mcp-webexcalling = "mcp_webexcalling.server:cli"
 
 [project.optional-dependencies]
+keyring = [
+    # Optional: store credentials in the OS keychain instead of a file.
+    "keyring>=24.0.0",
+]
 dev = [
     "pytest>=7.0.0",
     "pytest-asyncio>=0.21.0",

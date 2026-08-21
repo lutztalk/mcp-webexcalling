@@ -173,12 +173,15 @@ class McpDriver:
     tests submit request coroutines via run_coroutine_threadsafe.
     """
 
-    def __init__(self, port: int):
+    def __init__(self, port: int, config_dir: str):
         self._params = StdioServerParameters(
             command=PYTHON,
             args=["-m", "mcp_webexcalling.server"],
             env={
                 "WEBEX_ACCESS_TOKEN": "test-token",
+                # The subprocess gets a closed env, so it would otherwise
+                # resolve the real user config directory on the test machine.
+                "WEBEX_CONFIG_DIR": config_dir,
                 "WEBEX_BASE_URL": f"http://127.0.0.1:{port}/v1",
                 "WEBEX_ANALYTICS_BASE_URL": f"http://127.0.0.1:{port}/analytics/v1",
                 # Keep retries snappy if anything does fail.
@@ -243,9 +246,12 @@ class McpDriver:
 
 
 @pytest.fixture(scope="session")
-def mcp(mock_webex):
+def mcp(mock_webex, tmp_path_factory):
     port = mock_webex.server_address[1]
-    driver = McpDriver(port)
+    # Session-scoped, so it cannot use the function-scoped autouse fixture:
+    # give the subprocess its own throwaway credential directory.
+    config_dir = tmp_path_factory.mktemp("server-config")
+    driver = McpDriver(port, str(config_dir))
     driver.start()
     try:
         yield driver

@@ -4,7 +4,7 @@ A detailed install and configuration walkthrough. If you just want the short
 version, the [README quickstart](README.md#quickstart) covers the happy path;
 this document adds the full configuration reference and troubleshooting.
 
-- Tokens, scopes, and production auth: [README — Authentication & tokens](README.md#authentication--tokens)
+- Signing in, scopes, and revocation: [README — Authentication & tokens](README.md#authentication--tokens)
 - Example conversations: [USAGE.md](USAGE.md)
 - Complete tool reference: [docs/TOOLS.md](docs/TOOLS.md)
 
@@ -12,7 +12,19 @@ this document adds the full configuration reference and troubleshooting.
 
 Requires **Python 3.10 or newer**.
 
-The package is not published on PyPI; install from a clone:
+Once published on PyPI, the shortest route needs nothing but
+[uv](https://docs.astral.sh/uv/) — it fetches its own Python if you have
+none:
+
+```bash
+uvx mcp-webexcalling setup      # sign in
+uvx mcp-webexcalling doctor     # check everything
+```
+
+On a locked-down machine where you cannot install `uv`, a normal
+`pip install mcp-webexcalling` into a virtual environment works too.
+
+To install from a clone (what works today):
 
 ```bash
 git clone https://github.com/lutztalk/mcp-webexcalling.git
@@ -37,31 +49,59 @@ development (tests, lint), install the dev extras instead:
 pip install -e ".[dev]"
 ```
 
-## 2. Configure
-
-The server reads its settings from **environment variables** or a **`.env`
-file at the project root** (the cloned `mcp-webexcalling/` directory).
-Environment variables take precedence. When launched by Claude Desktop, the
-`env` block of `claude_desktop_config.json` sets environment variables — that
-is usually all you need, and no `.env` file is required.
-
-To use a `.env` file instead (create it in the repository root):
+## 2. Sign in
 
 ```bash
-cp .env.example .env
-# then edit .env and set WEBEX_ACCESS_TOKEN
+mcp-webexcalling setup
 ```
 
-The `.env` path is resolved **relative to the installed package** — for the
-editable install above, the repository root — *not* relative to the process
-working directory. A `.env` in whatever directory the server happens to be
-launched from is ignored; conversely, the repo-root `.env` is found no matter
-where the server is started from. (With a non-editable install there is no
-sensible `.env` location — use environment variables.)
+The wizard offers two routes. **Signing in properly** walks you through
+creating your own Webex app — it prints the exact redirect address to paste
+and the exact permissions to tick, opens the browser for you to approve it,
+and stores the result. You do this once; the server renews itself afterwards.
+**A quick trial** just takes a pasted personal access token, which stops
+working after about twelve hours.
 
-Both `.env` and `claude_desktop_config.json` hold the token in **plain
-text** — treat them like password files: tight permissions, never commit or
-share them. `.env` is already in `.gitignore`.
+If the machine has no browser, or a proxy or remote desktop prevents the
+browser from reaching this machine:
+
+```bash
+mcp-webexcalling setup --no-browser
+```
+
+That prints the sign-in address to open anywhere, and asks you to paste back
+the address you land on.
+
+Two things that stop the sign-in, both of which the wizard explains when they
+happen:
+
+- **Your organization blocks new apps.** A full administrator can allow it in
+  Control Hub under **Management → Apps**.
+- **You are not an administrator.** Admin scopes only work when a full or
+  read-only administrator approves. Send them the sign-in address the wizard
+  prints, or have them run setup.
+
+### Where credentials are stored
+
+In your own configuration directory — `~/.config/mcp-webexcalling/` on Linux
+and macOS, `%APPDATA%\mcp-webexcalling\` on Windows — overridable with
+`WEBEX_CONFIG_DIR`. Nothing goes into your MCP client's configuration file.
+
+To sign out and revoke, see
+[README — Where credentials live](README.md#where-credentials-live-and-how-to-revoke-them).
+
+### Configuring by hand instead
+
+If you would rather manage the token yourself, set `WEBEX_ACCESS_TOKEN` as an
+environment variable — in the `env` block of `claude_desktop_config.json`, or
+in your shell. That always takes precedence over the stored sign-in.
+
+A `.env` file also works: one in the directory you launch from, or one beside
+the installed package (which is the repository root for an editable clone
+install). Copy `.env.example` to `.env` and fill it in. Note that a token set
+this way cannot renew itself, and that both `.env` and
+`claude_desktop_config.json` hold it in **plain text** — treat them like
+password files.
 
 ### Configuration reference
 
@@ -105,15 +145,19 @@ Config file location:
 - **Linux:** `~/.config/Claude/claude_desktop_config.json`
 - **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
 
+Rather than writing this by hand, run:
+
+```bash
+mcp-webexcalling print-config
+```
+
+It prints the block below with the correct absolute path already filled in.
+
 ```json
 {
   "mcpServers": {
     "webex-calling": {
-      "command": "/absolute/path/to/mcp-webexcalling/venv/bin/python",
-      "args": ["-m", "mcp_webexcalling.server"],
-      "env": {
-        "WEBEX_ACCESS_TOKEN": "your_token_here"
-      }
+      "command": "/absolute/path/to/venv/bin/mcp-webexcalling"
     }
   }
 }
@@ -121,33 +165,49 @@ Config file location:
 
 Important:
 
-- **`command` must point at the venv's Python** (Windows:
-  `C:\path\to\mcp-webexcalling\venv\Scripts\python.exe`). A bare
-  `"command": "python"` launches the system interpreter, which cannot import
-  the package installed in the venv and dies with `ModuleNotFoundError`.
-- You may see a `"cwd"` key in older examples; it is unnecessary. Nothing in
-  this server depends on the working directory — the `.env` file is located
-  via the project root of the install, not via `cwd` (see
-  [Configure](#2-configure)) — and `cwd` is not part of Claude Desktop's
-  documented `command`/`args`/`env` config surface, so some client versions
-  ignore it.
-- Alternatively set `command` to
-  `/absolute/path/to/mcp-webexcalling/venv/bin/mcp-webexcalling` with no
-  `args`.
+- **`command` must be an absolute path.** Claude Desktop is launched by the
+  window manager and does not inherit your shell's `PATH`, so a bare
+  `"command": "mcp-webexcalling"` (or `"uvx"`) usually fails with a spawn
+  error or "server disconnected". This is the single most common setup
+  problem.
+- **No `env` block is needed** when you signed in with `setup` — credentials
+  come from the credential store. Only add `WEBEX_ACCESS_TOKEN` if you are
+  managing the token by hand, and remember it overrides the stored sign-in.
+- You may see a `"cwd"` key in older examples; it is unnecessary and not part
+  of Claude Desktop's documented config surface.
+- The equivalent for a clone install without the console script is
+  `"command": "/absolute/path/to/venv/bin/python"` with
+  `"args": ["-m", "mcp_webexcalling.server"]`.
 
 Restart Claude Desktop after editing the file, confirm "webex-calling"
 appears in the MCP servers list, then ask it to run **`test_connection`**.
 
+### Claude Code
+
+```bash
+claude mcp add webex-calling -- /absolute/path/to/venv/bin/mcp-webexcalling
+```
+
+`mcp-webexcalling print-config` prints this line with the real path.
+
 ### Other MCP clients
 
-Any client that can spawn a stdio MCP server works the same way: run the venv
-Python with `-m mcp_webexcalling.server` (or the `mcp-webexcalling` script)
-and pass `WEBEX_ACCESS_TOKEN` in the environment.
+Any client that can spawn a stdio MCP server works the same way: point it at
+the `mcp-webexcalling` script (or the venv Python with
+`-m mcp_webexcalling.server`) using an absolute path.
 
 ## 5. Verify
 
-The fastest check is the **`test_connection`** tool from your MCP client: it
-verifies the token, reports who it authenticates as, and whether
+```bash
+mcp-webexcalling doctor
+```
+
+One line per check, each failure with its fix: the running version, where
+credentials came from, when they expire, whether renewal is working, whether
+you have admin rights, and which permissions are missing.
+
+From your MCP client, the equivalent first move is the **`test_connection`**
+tool: it verifies the token, reports who it authenticates as, and whether
 admin/organization access is available.
 
 From the shell you can verify the token independently:
@@ -186,16 +246,25 @@ and make sure Claude Desktop uses that venv's Python.
 
 ### Authentication errors (401)
 
-1. Personal access tokens expire after **12 hours** — generate a fresh one.
-2. Run `test_connection` — it distinguishes an invalid token from missing
-   permissions (see the 403 section below for the permission side).
+1. Run `mcp-webexcalling doctor` first — it names the cause directly.
+2. Pasted personal access tokens expire after **12 hours**. Run
+   `mcp-webexcalling setup` and choose the sign-in that renews itself so this
+   stops happening.
+3. If a sign-in that used to work has stopped, its renewal may have lapsed:
+   90 days unused, the app revoked by an administrator, or the authorizing
+   account changed. `doctor` reports the last renewal failure; `setup` fixes
+   it.
+4. If `doctor` warns that an environment token is shadowing your stored
+   sign-in, remove `WEBEX_ACCESS_TOKEN` from your MCP client's `env` block
+   and restart the client.
 
 ### Permission errors (403)
 
 1. Most tools need a token from an **org administrator**; verify your account
    has admin access.
-2. OAuth integrations must include the right scopes — see the
-   [scope table](README.md#authentication--tokens).
+2. Your app must include the right scopes. `doctor` probes each family and
+   names the missing ones; re-run `setup` to grant them. The canonical list
+   is in [the scope table](README.md#permissions-scopes).
 3. CDR/analytics tools additionally need the "Webex Calling Detailed Call
    History API access" role assigned in Control Hub.
 4. **Bot tokens always get 403 on Calling admin APIs** — they cannot hold

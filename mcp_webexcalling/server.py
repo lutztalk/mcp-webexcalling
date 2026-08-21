@@ -2542,6 +2542,24 @@ server.add_request_handler("tools/list", PaginatedRequestParams, _on_list_tools)
 server.add_request_handler("tools/call", CallToolRequestParams, _on_call_tool)
 
 
+_USAGE = """mcp-webexcalling — MCP server for Webex Calling administration
+
+Usage:
+  mcp-webexcalling               Run the MCP server (how MCP clients start it)
+  mcp-webexcalling setup         Sign in to Webex and store credentials
+  mcp-webexcalling doctor        Check the installation, sign-in, and permissions
+  mcp-webexcalling logout        Remove stored credentials
+  mcp-webexcalling print-config  Show configuration to paste into an MCP client
+  mcp-webexcalling --version     Show the version
+
+Setup options:
+  --trial        Skip the menu and paste a short-lived token
+  --oauth        Skip the menu and set up a sign-in that renews itself
+  --no-browser   Print the sign-in address instead of opening a browser
+                 (for remote sessions, VDI, or restricted networks)
+"""
+
+
 def format_json(data: Any) -> str:
     """Format data as JSON string"""
     return json.dumps(data, indent=2, default=str)
@@ -2563,11 +2581,62 @@ async def main():
             await webex_client.aclose()
 
 
-def cli() -> None:
-    """Synchronous console-script entry point (see [project.scripts])."""
-    asyncio.run(main())
+def cli(argv: list[str] | None = None) -> int:
+    """Console-script entry point (see ``[project.scripts]``).
+
+    With no arguments this runs the MCP server over stdio, which is how every
+    MCP client launches it — that behaviour must never change. Subcommands
+    are for humans in a terminal.
+    """
+    argv = sys.argv[1:] if argv is None else argv
+
+    if not argv:
+        asyncio.run(main())
+        return 0
+
+    from . import __version__
+
+    first = argv[0]
+    if first in ("-V", "--version", "version"):
+        print(f"mcp-webexcalling {__version__}")
+        return 0
+
+    if first in ("-h", "--help", "help"):
+        print(_USAGE)
+        return 0
+
+    commands = {"setup", "doctor", "logout", "print-config"}
+    if first not in commands:
+        print(
+            f"mcp-webexcalling: unknown argument '{first}'.\n\n{_USAGE}",
+            file=sys.stderr,
+        )
+        return 2
+
+    from . import wizard
+
+    rest = argv[1:]
+    try:
+        if first == "setup":
+            mode = None
+            if "--trial" in rest:
+                mode = "trial"
+            elif "--oauth" in rest:
+                mode = "oauth"
+            return wizard.cmd_setup(no_browser="--no-browser" in rest, mode=mode)
+        if first == "doctor":
+            return wizard.cmd_doctor()
+        if first == "logout":
+            return wizard.cmd_logout()
+        return wizard.cmd_print_config()
+    except wizard.WizardError as e:
+        print(f"\n{e}\n", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nCancelled. Nothing was saved.", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":
-    cli()
+    sys.exit(cli())
 

@@ -33,3 +33,8 @@ dmypy.json
 
 .ruff_cache/
 .claude/
+
+# Build artifacts
+dist/
+build/
+*.mcpb

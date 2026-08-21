@@ -70,3 +70,59 @@ def test_environment_beats_dotenv_file(monkeypatch, tmp_path):
     monkeypatch.setenv("WEBEX_ACCESS_TOKEN", "env-token")
     settings = config.Settings(_env_file=str(env_file))
     assert settings.webex_access_token == "env-token"
+
+
+# ------------------------------------------------------------------ #
+# Credential precedence: env > credential store > .env file
+# ------------------------------------------------------------------ #
+def test_environment_token_wins_over_the_credential_store(monkeypatch):
+    from mcp_webexcalling import config, credentials
+
+    credentials.save(
+        credentials.Credentials(mode=credentials.MODE_TRIAL, access_token="stored")
+    )
+    monkeypatch.setenv("WEBEX_ACCESS_TOKEN", "from-env")
+    config.reset_settings_cache()
+
+    resolved = config.resolve_auth()
+    assert resolved.source == "env"
+    assert resolved.access_token == "from-env"
+
+
+def test_credential_store_is_used_when_no_environment_token(monkeypatch):
+    from mcp_webexcalling import config, credentials
+
+    monkeypatch.delenv("WEBEX_ACCESS_TOKEN", raising=False)
+    credentials.save(
+        credentials.Credentials(
+            mode=credentials.MODE_OAUTH, access_token="stored",
+            refresh_token="r", client_id="i", client_secret="s",
+        )
+    )
+    config.reset_settings_cache()
+
+    resolved = config.resolve_auth()
+    assert resolved.source == "store"
+    assert resolved.access_token == "stored"
+    assert resolved.can_refresh is True
+
+
+def test_no_credentials_anywhere_reports_none(monkeypatch):
+    from mcp_webexcalling import config
+
+    monkeypatch.delenv("WEBEX_ACCESS_TOKEN", raising=False)
+    config.reset_settings_cache()
+    assert config.resolve_auth().source == "none"
+
+
+def test_missing_token_message_points_at_setup_not_a_dotenv_path(monkeypatch):
+    """A uvx user has no writable .env location; the old message misled them."""
+    from mcp_webexcalling import config
+
+    monkeypatch.delenv("WEBEX_ACCESS_TOKEN", raising=False)
+    config.reset_settings_cache()
+    with pytest.raises(ValueError) as exc:
+        config.get_settings(require_token=True)
+    message = str(exc.value)
+    assert "mcp-webexcalling setup" in message
+    assert "site-packages" not in message
