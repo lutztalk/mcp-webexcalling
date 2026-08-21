@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "mcp-webexcalling",
   "display_name": "Webex Calling",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Administer Webex Calling in plain language — 90 tools for users, queues, auto attendants, devices, numbers, and call history.",
   "long_description": "Manage your Webex Calling organization by asking for what you want. Look up users and their calling settings, create and edit call queues, auto attendants and hunt groups, assign phone numbers and licenses, provision devices, and pull call history and statistics.\n\nAfter installing, run `mcp-webexcalling setup` in a terminal to sign in once — the server then keeps itself signed in. Alternatively paste a short-lived token below to try it out.",
   "author": {
