@@ -5,6 +5,7 @@ import base64
 import binascii
 import logging
 import random
+import time
 import urllib.parse
 from collections.abc import AsyncIterator
 from contextlib import aclosing
@@ -12,7 +13,9 @@ from typing import Any
 
 import httpx
 
-from .config import get_settings
+from . import credentials as cred_store
+from . import oauth
+from .config import MISSING_TOKEN_MESSAGE, get_settings, resolve_auth
 
 logger = logging.getLogger("mcp_webexcalling")
 
@@ -91,15 +94,24 @@ class WebexClient:
     ):
         # Only consult settings for values the caller did not supply. This lets
         # ``WebexClient(access_token="...")`` work without a .env file.
-        need_token = access_token is None
-        settings = get_settings(require_token=need_token)
+        settings = get_settings(require_token=False)
 
-        self.access_token = access_token or settings.webex_access_token
-        if not self.access_token:
-            raise ValueError(
-                "A Webex access token is required. Pass access_token=... or set "
-                "WEBEX_ACCESS_TOKEN in the environment or a .env file."
-            )
+        #: Credentials loaded from the store, when that is where the token
+        #: came from. Present means this client can renew itself.
+        self._credentials: cred_store.Credentials | None = None
+
+        if access_token:
+            self.access_token = access_token
+        else:
+            resolved = resolve_auth(settings)
+            if not resolved.access_token:
+                raise ValueError(MISSING_TOKEN_MESSAGE)
+            self.access_token = resolved.access_token
+            self._credentials = resolved.credentials
+
+        # Serialises refreshes inside this process; a lockfile in the
+        # credential store serialises them across processes.
+        self._refresh_lock = asyncio.Lock()
 
         self.base_url = (base_url or settings.webex_base_url).rstrip("/")
         self.analytics_base_url = settings.webex_analytics_base_url.rstrip("/")
@@ -112,12 +124,19 @@ class WebexClient:
         )
         self._max_connections = settings.webex_max_connections
 
-        self.headers = {
+        self._client: httpx.AsyncClient | None = None
+
+    @property
+    def headers(self) -> dict[str, str]:
+        """Request headers for the current access token.
+
+        A property rather than a snapshot: after a refresh rotates the token,
+        every subsequent request must carry the new one.
+        """
+        return {
             "Authorization": f"Bearer {self.access_token}",
             "Content-Type": "application/json",
         }
-
-        self._client: httpx.AsyncClient | None = None
 
     # ------------------------------------------------------------------ #
     # Connection lifecycle
@@ -129,12 +148,138 @@ class WebexClient:
                 max_connections=self._max_connections,
                 max_keepalive_connections=self._max_connections,
             )
-            self._client = httpx.AsyncClient(
-                timeout=self.timeout,
-                limits=limits,
-                headers=self.headers,
-            )
+            # Auth is sent per-request, not baked in here: a refresh rotates
+            # the access token and the pooled client must pick it up.
+            self._client = httpx.AsyncClient(timeout=self.timeout, limits=limits)
         return self._client
+
+    # ------------------------------------------------------------------ #
+    # Token refresh
+    # ------------------------------------------------------------------ #
+    def _can_refresh(self) -> bool:
+        """True when stored credentials can renew themselves unattended."""
+        return self._credentials is not None and self._credentials.can_refresh
+
+    async def _ensure_token_fresh(self) -> None:
+        """Refresh proactively when the access token is close to expiring."""
+        if self._credentials is None or not self._credentials.needs_refresh():
+            return
+        await self._refresh_credentials()
+
+    async def _refresh_credentials(self, *, stale_token: str | None = None) -> bool:
+        """Renew the access token. Returns True when a usable new token exists.
+
+        ``stale_token`` is the token that just failed (or was about to
+        expire). If the current token already differs, another coroutine
+        refreshed while this one waited for the lock and there is nothing
+        left to do — without that check, ten concurrent tool calls would
+        mint ten refreshes and nine of them would burn a rotated token.
+
+        Refresh is serialised twice over: an ``asyncio.Lock`` stops concurrent
+        tool calls in this process from refreshing at once, and a lockfile in
+        the credential store stops sibling server processes (Claude Desktop
+        and Claude Code each spawn their own) from doing the same. Webex
+        rotates the refresh token when it is redeemed, so an unsynchronised
+        double refresh would leave one process persisting a dead credential.
+        """
+        if self._credentials is None:
+            return False
+
+        async with self._refresh_lock:
+            creds = self._credentials
+            if creds is None:  # pragma: no cover - narrowed for type checkers
+                return False
+
+            if stale_token is not None and self.access_token != stale_token:
+                # A concurrent refresh already replaced the failing token.
+                return True
+            if stale_token is None and not creds.needs_refresh():
+                # A concurrent refresh already renewed it.
+                return False
+
+            before = creds.access_token
+            try:
+                refreshed = await asyncio.to_thread(self._refresh_blocking)
+            except Exception as e:  # recorded, then surfaced on the next call
+                self._record_auth_error(str(e))
+                logger.error("Webex token refresh failed: %s", e)
+                return False
+            if refreshed is None:
+                return False
+            self._credentials = refreshed
+            self.access_token = refreshed.access_token
+            return refreshed.access_token != before
+
+    def _refresh_blocking(self) -> "cred_store.Credentials | None":
+        """Do the refresh under the cross-process lock (runs off-loop)."""
+        creds = self._credentials
+        if creds is None:  # pragma: no cover - guarded by the caller
+            return None
+
+        with cred_store.refresh_lock() as acquired:
+            if not acquired:
+                # Another process held the lock for the whole timeout; it has
+                # almost certainly refreshed already, so use whatever it wrote.
+                logger.warning("Timed out waiting for the credential lock")
+                return cred_store.load()
+
+            # Re-read inside the lock: a sibling process may have rotated the
+            # token while we were waiting, in which case there is nothing to do.
+            current = cred_store.load()
+            if (
+                current is not None
+                and current.access_token != creds.access_token
+                and not current.needs_refresh()
+            ):
+                logger.info("Another process refreshed the token; using it")
+                return current
+
+            source = current if current is not None else creds
+            if not source.can_refresh:
+                return None
+
+            pair = oauth.request_tokens(
+                api_base_url=self.base_url,
+                payload=oauth.refresh_payload(
+                    client_id=source.client_id or "",
+                    client_secret=source.client_secret or "",
+                    refresh_token=source.refresh_token or "",
+                ),
+                timeout=self.timeout,
+            )
+            updated = cred_store.Credentials(
+                mode=source.mode,
+                access_token=pair.access_token,
+                expires_at=pair.expires_at,
+                # Webex may return the same refresh token or a rotated one.
+                refresh_token=pair.refresh_token or source.refresh_token,
+                refresh_token_expires_at=(
+                    pair.refresh_token_expires_at or source.refresh_token_expires_at
+                ),
+                client_id=source.client_id,
+                client_secret=source.client_secret,
+                scopes=pair.scopes or source.scopes,
+                org_id=source.org_id,
+            )
+            cred_store.save(updated)
+            logger.info("Refreshed the Webex access token")
+            return updated
+
+    def _record_auth_error(self, message: str) -> None:
+        """Persist a refresh failure so later calls fail fast, not loudly.
+
+        Without this the server would re-attempt a doomed refresh on every
+        tool call, hammering the token endpoint and filling the org's audit
+        log. With it, the next call explains what to do instead.
+        """
+        if self._credentials is None:
+            return
+        self._credentials.auth_error = message[:500]
+        self._credentials.auth_error_at = time.time()
+        try:
+            cred_store.save(self._credentials)
+        except OSError as e:  # pragma: no cover - store may be read-only
+            logger.debug("Could not record auth error: %s", e)
 
     async def aclose(self) -> None:
         """Close the underlying HTTP connection pool."""
@@ -194,22 +339,35 @@ class WebexClient:
             url = f"{root}{endpoint}"
         client = self._get_http_client()
 
+        await self._ensure_token_fresh()
+
         attempt = 0
         last_exc: Exception | None = None
+        refreshed_on_401 = False
 
         while attempt <= self.max_retries:
             try:
+                headers = self.headers
+                token_used = self.access_token
                 response = await client.request(
                     method=method,
                     url=url,
                     params=params,
                     json=json_data,
+                    headers=headers,
                 )
                 response.raise_for_status()
                 return response
 
             except httpx.HTTPStatusError as e:
                 status = e.response.status_code
+                if status == 401 and not refreshed_on_401 and self._can_refresh():
+                    # The token expired mid-session (or the server restarted
+                    # with a stale one). Exactly one refresh attempt, then the
+                    # request is retried once — never a loop.
+                    refreshed_on_401 = True
+                    if await self._refresh_credentials(stale_token=token_used):
+                        continue
                 if status in _RETRYABLE_STATUS and attempt < self.max_retries:
                     delay = self._retry_after_seconds(e.response)
                     if delay is None:
