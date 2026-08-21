@@ -1,0 +1,45 @@
+{
+  "manifest_version": "0.3",
+  "name": "mcp-webexcalling",
+  "display_name": "Webex Calling",
+  "version": "0.2.0",
+  "description": "Administer Webex Calling in plain language — 90 tools for users, queues, auto attendants, devices, numbers, and call history.",
+  "long_description": "Manage your Webex Calling organization by asking for what you want. Look up users and their calling settings, create and edit call queues, auto attendants and hunt groups, assign phone numbers and licenses, provision devices, and pull call history and statistics.\n\nAfter installing, run `mcp-webexcalling setup` in a terminal to sign in once — the server then keeps itself signed in. Alternatively paste a short-lived token below to try it out.",
+  "author": {
+    "name": "mcp-webexcalling contributors",
+    "url": "https://github.com/lutztalk/mcp-webexcalling"
+  },
+  "homepage": "https://github.com/lutztalk/mcp-webexcalling",
+  "documentation": "https://github.com/lutztalk/mcp-webexcalling#readme",
+  "support": "https://github.com/lutztalk/mcp-webexcalling/issues",
+  "license": "MIT",
+  "keywords": ["webex", "calling", "telephony", "cisco", "administration"],
+  "server": {
+    "type": "python",
+    "entry_point": "server/mcp_webexcalling/server.py",
+    "mcp_config": {
+      "command": "python3",
+      "args": ["${__dirname}/server/-m-entry.py"],
+      "env": {
+        "PYTHONPATH": "${__dirname}/server:${__dirname}/server/lib",
+        "WEBEX_ACCESS_TOKEN": "${user_config.webex_access_token}"
+      }
+    }
+  },
+  "user_config": {
+    "webex_access_token": {
+      "type": "string",
+      "title": "Webex access token (optional)",
+      "description": "Leave this empty if you ran 'mcp-webexcalling setup' — that sign-in renews itself and is the recommended route. Fill it in only for a quick trial with a personal access token from developer.webex.com, which stops working after about 12 hours. A value here overrides the stored sign-in.",
+      "sensitive": true,
+      "required": false
+    }
+  },
+  "compatibility": {
+    "claude_desktop": ">=0.10.0",
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {
+      "python": ">=3.10,<4"
+    }
+  }
+}

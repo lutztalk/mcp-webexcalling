@@ -1,9 +1,12 @@
 # CLAUDE.md
 
 MCP server (Python, stdio) exposing exactly 90 Webex Calling admin tools.
-Layout: `mcp_webexcalling/server.py` (tool schemas + dispatch),
-`webex_client.py` (httpx client, one method per Webex endpoint),
-`config.py` (pydantic-settings; env vars win over `.env`), `area_codes.py`.
+Layout: `mcp_webexcalling/server.py` (tool schemas + dispatch + the `cli()`
+argument surface), `webex_client.py` (httpx client, one method per Webex
+endpoint, plus token refresh), `config.py` (pydantic-settings and the
+credential precedence chain), `credentials.py` (on-disk store + locking),
+`oauth.py` (authorization-code flow), `wizard.py` (setup/doctor/logout),
+`scopes.py` (canonical scope map), `area_codes.py`.
 
 ## Gate (run before claiming anything works)
 
@@ -30,6 +33,17 @@ updating the pin, README, and regenerating docs.
   keep it out of pytest collection (testpaths is `tests/` only).
 - Keep code compatible with `requires-python` in pyproject; deps are
   declared in pyproject (requirements.txt mirrors it, pyproject is truth).
+- `scopes.py` is the single source of truth for scope requirements — the
+  README table, the wizard checklist, and doctor all read it. Never hand-edit
+  the scope list in a doc.
+- Credential precedence is env > credential store > `.env`. Tests must never
+  touch a real store: `tests/conftest.py` points `WEBEX_CONFIG_DIR` at a temp
+  dir for every test, and the e2e subprocess env sets it too.
+- `setup`/`doctor` are terminal-only (they refuse to run without a TTY)
+  because stdout is the MCP channel. `cli()` with no args must always just
+  run the server — that is how every client launches it.
+- Bump `__version__`, pyproject `version`, and `bundle/manifest.json`
+  together; a test and the release workflow both fail on drift.
 
 ## Gotchas that already bit us
 
@@ -47,3 +61,12 @@ updating the pin, README, and regenerating docs.
   simultaneousRing`, not `/people/{id}/features/...` like the other person
   features. Verify uncertain endpoint shapes against the wxc_sdk repo
   (mirrors the official API spec) rather than guessing.
+- Webex has no secret-free public OAuth client: PKCE and device grant both
+  still require the client secret, so each user creates their own
+  integration. Don't design around a shared app.
+- Webex rotates the refresh token when it is redeemed. Concurrent refreshes
+  therefore strand credentials — refresh is guarded by an asyncio.Lock plus a
+  lockfile, and re-reads the store inside the lock. There are tests for both;
+  don't remove them.
+- Vendoring deps into the bundle must keep `*.dist-info`: some packages read
+  their own version via importlib.metadata at import and crash without it.

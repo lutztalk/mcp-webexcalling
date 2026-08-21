@@ -21,6 +21,10 @@ authenticates as, and whether admin/organization access is available. Start
 here whenever something seems off — it turns 401/403 mysteries into a clear
 diagnosis.
 
+For anything it cannot explain, run `mcp-webexcalling doctor` in a terminal:
+it additionally checks where your credentials came from, when they expire,
+whether renewal is working, and which permissions are missing.
+
 ## Exploring your organization
 
 > *"What's my Webex organization information?"*

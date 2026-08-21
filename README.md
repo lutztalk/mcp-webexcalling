@@ -18,12 +18,17 @@ descriptions say so instead of pretending otherwise.
 
 ## Quickstart
 
-Requirements: **Python 3.10+** and a Webex access token.
+Requirements: **Python 3.10+**. Setup walks you through the Webex side.
 
 **1. Install**
 
-The package is not published on PyPI (`pip install mcp-webexcalling` finds
-nothing) — install from a clone:
+Once released on PyPI, the one-line route is [uv](https://docs.astral.sh/uv/):
+
+```bash
+uvx mcp-webexcalling --version          # runs without installing anything
+```
+
+Or install from a clone (works today):
 
 ```bash
 git clone https://github.com/lutztalk/mcp-webexcalling.git
@@ -34,59 +39,67 @@ python -m pip install -U pip   # editable installs need a reasonably new pip
 pip install -e .
 ```
 
-**2. Get a token** (for a quick trial)
+**2. Sign in**
 
-1. Go to [developer.webex.com](https://developer.webex.com) and sign in.
-2. Click your profile avatar (top right) → **Personal Access Tokens**.
-3. Copy the token.
-
-Personal access tokens carry your own permissions (you need Webex admin rights
-for most tools) and **expire after 12 hours** — fine for trying things out; see
-[Authentication](#authentication--tokens) for production options.
-
-**3. Connect Claude Desktop**
-
-Edit your Claude Desktop config file:
-
-- macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
-- Linux: `~/.config/Claude/claude_desktop_config.json`
-- Windows: `%APPDATA%\Claude\claude_desktop_config.json`
-
-```json
-{
-  "mcpServers": {
-    "webex-calling": {
-      "command": "/absolute/path/to/mcp-webexcalling/venv/bin/python",
-      "args": ["-m", "mcp_webexcalling.server"],
-      "env": {
-        "WEBEX_ACCESS_TOKEN": "your_token_here"
-      }
-    }
-  }
-}
+```bash
+mcp-webexcalling setup
 ```
 
-Use the **venv's** Python (on Windows: `venv\Scripts\python.exe`) — a bare
-`"command": "python"` launches the system interpreter, which cannot import the
-package you just installed into the venv. Installing also creates a
-`mcp-webexcalling` console script inside the venv; pointing `command` at
-`/absolute/path/to/mcp-webexcalling/venv/bin/mcp-webexcalling` (no `args`)
-works too.
+It offers two routes:
 
-**4. Restart Claude Desktop** and ask it to run the **`test_connection`**
-tool. It validates the token, reports who it authenticates as, and tells you
-whether admin/organization access is available — turning cryptic 401/403
-errors into a clear diagnosis.
+- **Sign in properly (recommended).** It walks you through creating a private
+  Webex app — it prints the exact redirect address and the exact permissions
+  to tick — then opens your browser to approve it. Takes about five minutes,
+  **once**. After that the server renews its own access and you never sign in
+  again.
+- **Quick trial.** Paste a personal access token from developer.webex.com.
+  Fastest way to look around, but it **stops working after about 12 hours**.
 
-For a step-by-step walkthrough (env vars, `.env` file, optional settings,
-troubleshooting), see [SETUP.md](SETUP.md). For example conversations, see
-[USAGE.md](USAGE.md).
+Either way, setup checks the connection before it finishes and tells you who
+you signed in as and whether you have admin rights.
+
+**3. Connect your MCP client**
+
+```bash
+mcp-webexcalling print-config
+```
+
+That prints the exact JSON block for Claude Desktop (with the absolute path
+already filled in) and the one-line `claude mcp add` command for Claude Code.
+**No token goes in the configuration** — credentials live in your own config
+directory, not in a file you might share.
+
+Restart your client, then ask it to run **`test_connection`**.
+
+**Something not working?**
+
+```bash
+mcp-webexcalling doctor
+```
+
+One line per check: version, where credentials came from, when they expire,
+whether renewal is working, whether you have admin rights, and which
+permissions are missing — each with the fix.
+
+For a step-by-step walkthrough, see
+[SETUP.md](https://github.com/lutztalk/mcp-webexcalling/blob/main/SETUP.md).
+For example conversations, see
+[USAGE.md](https://github.com/lutztalk/mcp-webexcalling/blob/main/USAGE.md).
+
+### Installing in Claude Desktop without a terminal
+
+Each release also ships a **`.mcpb` bundle** on the
+[releases page](https://github.com/lutztalk/mcp-webexcalling/releases).
+Download it and double-click: Claude Desktop shows an install dialog and, if
+you want to try it with a pasted token, a field to type it into. To get the
+sign-in that renews itself, run `mcp-webexcalling setup` afterwards — the
+bundle reads the same credentials.
 
 ## What can it do?
 
 The server registers exactly **90 tools**. The complete reference — every tool
 with its arguments and description, generated directly from the code so it
-cannot drift — is in **[docs/TOOLS.md](docs/TOOLS.md)**. By category:
+cannot drift — is in **[docs/TOOLS.md](https://github.com/lutztalk/mcp-webexcalling/blob/main/docs/TOOLS.md)**. By category:
 
 | Category | Tools | Highlights |
 | --- | --- | --- |
@@ -148,49 +161,71 @@ tools work within them and say so in their output:
 
 ## Authentication & tokens
 
-The server consumes a ready-made token from `WEBEX_ACCESS_TOKEN` — it has no
-built-in OAuth flow. Whatever path you choose must end with a valid access
-token in that variable.
+`mcp-webexcalling setup` handles all of this for you. This section explains
+what it does and why, for anyone who wants to know or needs to do it by hand.
 
-### Quick trial: personal access token
+### Why you create your own Webex app
 
-12-hour token (lifetime per Webex's [getting-started
-guide](https://developer.webex.com/docs/getting-started)) from
-[developer.webex.com](https://developer.webex.com) (profile avatar →
-**Personal Access Tokens**). It carries your own permissions, so admin tools
-work if you are an org admin. Simplest way to evaluate the server.
+Webex has no secret-free public OAuth client: every token-issuing call
+requires an app's client secret. A public repository cannot ship one, so
+"sign in with Webex" using *our* app is impossible — everybody gets their own
+app instead. `setup` makes that a guided three-minute task: it prints the
+exact redirect address to paste and the exact permissions to tick, then opens
+the browser to approve it.
 
-### Production
+### The three routes
 
-- **OAuth Integration (recommended).** Create an integration at
-  [developer.webex.com/my-apps](https://developer.webex.com/my-apps), select
-  the admin scopes below, and have a **full or read-only administrator**
-  authorize it. The OAuth authorization/refresh flow runs **outside this
-  server** — you need a small external process (or manual step) that redeems
-  the refresh token (as of this writing, access tokens last ~14 days and
-  refresh tokens ~90 days — see [Webex's integrations
-  guide](https://developer.webex.com/docs/integrations)) and writes the
-  current access token into the server's environment.
-- **Service App.** A Webex Service App (admin-authorized, org-scoped, no user
-  context) also yields refreshable admin tokens and suits unattended use; the
-  same external-refresh caveat applies.
+| Route | Lifetime | Good for |
+| --- | --- | --- |
+| **Your own integration** (`setup`, recommended) | Renews itself indefinitely | Everyday use |
+| **Personal access token** (`setup --trial`) | ~12 hours, no renewal | Evaluating the server |
+| **Service App** | Renews itself; org-owned | Unattended use that must survive its author leaving |
 
-**Scopes** (select what the tools you use need; this is the canonical list for
-this project):
+Access tokens from an integration last about 14 days and refresh tokens about
+90 — and **the 90-day clock resets every time it is used**, so a server that
+refreshes itself keeps working indefinitely (see Webex's
+[integrations guide](https://developer.webex.com/docs/integrations)). That
+renewal is now built in; it used to require an external process.
+
+Service Apps are supported in the sense that their tokens work here, but
+`setup` does not automate them: they need a full administrator to authorize
+them in Control Hub, and it is unconfirmed whether call-history scopes work
+under one.
+
+### When renewal stops working
+
+Renewal is not literally forever. It ends if the sign-in goes unused for 90
+days, an administrator revokes the app, or the authorizing user's account
+changes. When that happens every tool returns a plain-language error telling
+you to run `mcp-webexcalling setup` again, and `doctor` reports what failed.
+
+### Permissions (scopes)
+
+This is the canonical list, generated from
+[`mcp_webexcalling/scopes.py`](https://github.com/lutztalk/mcp-webexcalling/blob/main/mcp_webexcalling/scopes.py),
+which is also what `setup` prints and what `doctor` checks against — the three
+cannot drift apart.
 
 | Scope | Needed for |
 | --- | --- |
-| `spark-admin:organizations_read` | organization info, `test_connection` admin probe |
+| `spark-admin:organizations_read` | organization info and the test_connection admin probe |
 | `spark-admin:locations_read` / `spark-admin:locations_write` | location tools |
 | `spark-admin:people_read` / `spark-admin:people_write` | user tools, number assignment, license assignment |
-| `spark-admin:telephony_config_read` / `spark-admin:telephony_config_write` | queues, auto attendants, hunt groups, numbers, per-user calling features |
-| `spark-admin:devices_read` / `spark-admin:devices_write` | device tools |
-| `spark-admin:licenses_read` | license listing |
+| `spark-admin:telephony_config_read` / `spark-admin:telephony_config_write` | queues, auto attendants, hunt groups, phone numbers, trunks, call park, and per-user calling features |
+| `spark-admin:devices_read` / `spark-admin:devices_write` | device tools, activation codes, MAC provisioning |
+| `spark-admin:licenses_read` | license listing and assignment lookups |
 | `spark:webhooks_read` / `spark:webhooks_write` | webhook tools |
+| `spark-admin:calling_cdr_read` | call detail records, analytics, and every call-statistics tool — additionally requires the 'Webex Calling Detailed Call History API access' role on the authorizing admin in Control Hub — a role, not a scope |
+| `spark:calls_read` / `spark:calls_write` | the voicemail message tools (list, get, delete) — these are user-context scopes: the voicemail message API reads the authorizing user's own mailbox, not the organization's |
+| `spark-admin:recordings_read` / `spark-admin:recordings_write` | the call recording tools — a compliance officer uses spark-compliance:recordings_read / _write instead |
 
-CDR/analytics tools additionally need the **"Webex Calling Detailed Call
-History API access"** role assigned to the authorizing admin in Control Hub —
-a role, not a scope.
+`setup` reports any permission you did not grant, and `doctor` re-checks them
+by probing one endpoint per family, so a missed checkbox is named rather than
+surfacing later as unexplained failures.
+
+Admin scopes only work when the person approving is a **full or read-only
+administrator** of the organization. If someone else installs the server, send
+them the sign-in address `setup` prints so an administrator can approve it.
 
 ### A warning about bot tokens
 
@@ -201,23 +236,64 @@ bot token. A bot is only useful here for the unrelated
 [push-notification workflow](#github-actions-webex-push-notifications). Don't
 put a bot token in `WEBEX_ACCESS_TOKEN` expecting the telephony tools to work.
 
-### Token hygiene
+### Where credentials live, and how to revoke them
 
-`WEBEX_ACCESS_TOKEN` is a bearer token, usually with org-admin power — treat
-it like an admin password. Both `claude_desktop_config.json` and `.env` store
-it in **plain text**: keep those files' permissions tight, never commit or
-share them (`.env` is gitignored here), and revoke/rotate the token if it
-leaks. Anyone holding the token can do everything these 90 tools can do.
+`setup` writes them to a file in your own configuration directory
+(`~/.config/mcp-webexcalling/credentials.json`, or `%APPDATA%` on Windows),
+which you can override with `WEBEX_CONFIG_DIR`. On Unix the file is created
+mode `0600` and is never even briefly world-readable. On Windows those
+permission bits do not exist; the file relies on the same per-user profile
+permissions that protect the rest of `%APPDATA%`.
+
+Be clear-eyed about what that file holds in the recommended mode: an access
+token, a self-renewing refresh token, **and** the app's client secret. Anyone
+who reads it can keep minting admin tokens. It protects against other local
+users, casual file sharing, and backups of your MCP client's config — not
+against malware running as you, or an unencrypted stolen disk. That is the
+same posture as the `gcloud` and `aws` CLIs.
+
+**Deleting the file does not cancel the access you granted.** Webex has no
+public revoke endpoint, so to fully revoke:
+
+```bash
+mcp-webexcalling logout    # removes the local file and names the app to revoke
+```
+
+then delete (or regenerate the secret of) that integration at
+[developer.webex.com/my-apps](https://developer.webex.com/my-apps), or have an
+administrator remove its authorization in Control Hub under **Management →
+Apps**. Do this whenever a laptop is lost or someone leaves the team.
+
+### Precedence
+
+The token is resolved in this order:
+
+1. **`WEBEX_ACCESS_TOKEN` in the environment** — a client's `env` block, or
+   your shell. Always wins, which keeps CI and scripted use predictable.
+2. **The credential store** written by `setup` — the only source that renews
+   itself.
+3. **A `.env` file** — one in the working directory, else one beside the
+   package (which only exists for an editable clone install).
+
+Because the environment wins, a stale token left in a client's `env` block
+will silently mask a working sign-in. `doctor` checks for exactly that and
+says so.
 
 ## Reliability & robustness
 
 Each of these is implemented in `mcp_webexcalling/webex_client.py` /
 `config.py` and covered by tests:
 
-- **Flexible configuration** — settings come from environment variables *or* a
-  `.env` file at the project root, with environment variables taking
-  precedence. The `env` block in `claude_desktop_config.json` works exactly
-  as documented.
+- **Self-renewing sign-in** — with credentials from `setup`, the server
+  refreshes its own access token before it expires and again if a call is
+  rejected, so it keeps working without anyone re-authorizing it. Refreshes
+  are serialised within the process and across processes with a lockfile, so
+  several MCP clients sharing one sign-in cannot clobber each other's rotated
+  token. A refresh that genuinely fails is recorded, so subsequent calls fail
+  fast with an actionable message instead of hammering the token endpoint.
+- **Flexible configuration** — credentials come from the environment, the
+  credential store, or a `.env` file, in that order. The `env` block in
+  `claude_desktop_config.json` works exactly as documented.
 - **Automatic retries** — transient failures (HTTP 429, 5xx, network/timeout
   errors) are retried with exponential backoff and jitter, honoring the
   `Retry-After` header. Configurable via `WEBEX_MAX_RETRIES` /
@@ -238,7 +314,7 @@ Each of these is implemented in `mcp_webexcalling/webex_client.py` /
 ## Using the client library directly
 
 The underlying async client is usable on its own. This snippet is runnable as
-written (see [examples/basic_usage.py](examples/basic_usage.py) for a fuller,
+written (see [examples/basic_usage.py](https://github.com/lutztalk/mcp-webexcalling/blob/main/examples/basic_usage.py) for a fuller,
 guarded version — it calls the real Webex API, so it needs a real token):
 
 ```python
@@ -286,9 +362,21 @@ tests use `httpx.MockTransport`, and the end-to-end suite
 (`tests/test_mcp_e2e.py`) spawns the real server as a subprocess over stdio,
 pointed at a local mock Webex API, completes the MCP handshake, and invokes
 **every one of the 90 tools** — with valid, missing, and wrongly-typed
-arguments. CI (`.github/workflows/ci.yml`) runs the same lint + tests on
-Python 3.10–3.14 for every pull request and for pushes to `main`/`master`
-(pushes to other branches don't trigger it).
+arguments. The OAuth flow is exercised against a local loopback listener, and
+every test runs with `WEBEX_CONFIG_DIR` pointed at a temporary directory, so
+the suite can never read or write your real credentials.
+
+CI (`.github/workflows/ci.yml`) runs lint + tests on Python 3.10–3.14 on
+Linux, plus macOS and Windows, for every pull request and for pushes to
+`main`/`master` (pushes to other branches don't trigger it). The extra
+platforms matter here: file permissions, config paths, and the loopback
+listener all behave differently off Linux.
+
+To build the Claude Desktop bundle locally:
+
+```bash
+python scripts/build_bundle.py     # writes dist/mcp-webexcalling.mcpb
+```
 
 After adding or changing a tool, regenerate the tool reference:
 
@@ -311,4 +399,4 @@ add the bot to the target space, then add repository secrets
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/lutztalk/mcp-webexcalling/blob/main/LICENSE).
